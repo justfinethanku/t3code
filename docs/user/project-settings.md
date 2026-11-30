@@ -248,8 +248,7 @@ captures and log retention remain machine-wide.
 Worktrees can be removed after a chosen number of inactive days, after a thread settles, after
 merging, or when they have no commits beyond the default branch and their thread is settled or
 archived. Set settled retention to 0 days to remove a worktree at the next cleanup after
-settlement. A linked issue or an open pull request keeps that checkout until the pull request
-merges. In repositories without remotes,
+settlement. Settled retention keeps a worktree while one of its threads has a linked issue or an open pull request. Merge cleanup can still remove it once the pull request merges. An issue-only worktree remains until another cleanup rule applies or the issue is unlinked. In repositories without remotes,
 unchanged-worktree cleanup compares against the branch checked out in the project workspace;
 if that checkout has a detached HEAD, the worktree is kept. Only T3-managed worktrees are eligible.
 Active sessions and shared worktrees prevent removal. **Keep worktrees with local changes** defaults

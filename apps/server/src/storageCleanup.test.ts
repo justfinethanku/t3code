@@ -332,53 +332,44 @@ describe("settled checkout still needed", () => {
     url: "https://github.com/example/repo/pull/7",
   };
 
-  it("does not hold a checkout with no issue or pull request", () => {
-    expect(settledCheckoutStillNeeded({})).toBe(false);
-  });
-
-  it("holds a checkout with a linked issue", () => {
-    expect(settledCheckoutStillNeeded({ issues: [issueLink()] })).toBe(true);
-  });
-
-  it("holds an open pull request and one whose snapshot has not been read", () => {
-    expect(settledCheckoutStillNeeded({ pullRequests: [pullRequestLink("open")] })).toBe(true);
-    expect(settledCheckoutStillNeeded({ pullRequests: [pullRequestLink(null)] })).toBe(true);
-  });
-
-  it("does not hold a closed pull request that has no linked issue", () => {
-    expect(settledCheckoutStillNeeded({ pullRequests: [pullRequestLink("closed")] })).toBe(false);
-  });
-
-  it("holds a closed pull request while an issue is still linked", () => {
-    expect(
-      settledCheckoutStillNeeded({
+  it.each([
+    ["no links", {}, false],
+    ["issue", { issues: [issueLink()] }, true],
+    ["open", { pullRequests: [pullRequestLink("open")] }, true],
+    ["unread", { pullRequests: [pullRequestLink(null)] }, true],
+    ["closed", { pullRequests: [pullRequestLink("closed")] }, false],
+    [
+      "closed and issue",
+      { issues: [issueLink()], pullRequests: [pullRequestLink("closed")] },
+      true,
+    ],
+    [
+      "merged and issue",
+      { issues: [issueLink()], pullRequests: [pullRequestLink("merged")] },
+      false,
+    ],
+    ["linked PR", { linkedPullRequest }, true],
+    ["branch PR", { branchPullRequest: linkedPullRequest }, true],
+    [
+      "merged and bare link",
+      { linkedPullRequest, pullRequests: [pullRequestLink("merged")] },
+      false,
+    ],
+    [
+      "dismissed open",
+      { pullRequests: [{ ...pullRequestLink("open"), source: "stack-dismissed" as const }] },
+      false,
+    ],
+    [
+      "dismissed merged and issue",
+      {
         issues: [issueLink()],
-        pullRequests: [pullRequestLink("closed")],
-      }),
-    ).toBe(true);
-  });
-
-  it("does not hold a merged pull request, even when an issue is still linked", () => {
-    expect(
-      settledCheckoutStillNeeded({
-        issues: [issueLink()],
-        pullRequests: [pullRequestLink("merged")],
-      }),
-    ).toBe(false);
-  });
-
-  it("holds a pull request link the snapshot list has not caught up with", () => {
-    expect(settledCheckoutStillNeeded({ linkedPullRequest })).toBe(true);
-    expect(settledCheckoutStillNeeded({ branchPullRequest: linkedPullRequest })).toBe(true);
-  });
-
-  it("trusts a merged snapshot over a bare pull request link", () => {
-    expect(
-      settledCheckoutStillNeeded({
-        linkedPullRequest,
-        pullRequests: [pullRequestLink("merged")],
-      }),
-    ).toBe(false);
+        pullRequests: [{ ...pullRequestLink("merged"), source: "stack-dismissed" as const }],
+      },
+      true,
+    ],
+  ])("handles %s", (_name, thread, expected) => {
+    expect(settledCheckoutStillNeeded(thread)).toBe(expected);
   });
 });
 
@@ -4411,14 +4402,14 @@ const settledDaysAndMerge: StorageCleanupSettings = {
 function issueLink(): ThreadIssueLink {
   return {
     tracker: "linear" as ThreadIssueLink["tracker"],
-    host: "linear.app",
-    scope: "FLEET",
-    key: "1813",
+    host: "example.com",
+    scope: "ISSUE",
+    key: "1",
     projectId: ProjectId.make("project-1"),
-    url: "https://linear.app/fleet/issue/FLEET-1813",
+    url: "https://example.com/issue/ISSUE-1",
     source: "agent",
     linkedAt: "2026-06-09T12:00:00.000Z",
-    displayKey: "FLEET-1813",
+    displayKey: "ISSUE-1",
     title: "Send-back",
   };
 }
@@ -4512,28 +4503,6 @@ describe("settled worktree kept for open work", () => {
     ),
   );
 
-  it.effect("keeps a settled checkout while its pull request is open", () =>
-    runCleanupTest(
-      Effect.gen(function* () {
-        yield* TestClock.setTime(NOW_MS);
-        const fixture = yield* cleanupFixture(settledDaysOnly);
-        fixture.setThreads([
-          shell({
-            branch: "feature",
-            worktreePath: fixture.worktree,
-            settledAt: at(0),
-            pullRequests: [pullRequestLink("open")],
-          }),
-        ]);
-        expect((yield* fixture.service.runNow).entries[0]).toMatchObject({
-          outcome: "kept",
-          reason: "Open work still needs this checkout",
-        });
-        expect(yield* fixture.fs.exists(fixture.worktree)).toBe(true);
-      }),
-    ),
-  );
-
   it.effect("removes a settled checkout once its recorded pull request has merged", () =>
     runCleanupTest(
       Effect.gen(function* () {
@@ -4554,26 +4523,7 @@ describe("settled worktree kept for open work", () => {
     ),
   );
 
-  it.effect("removes a settled checkout whose pull request was closed and has no issue", () =>
-    runCleanupTest(
-      Effect.gen(function* () {
-        yield* TestClock.setTime(NOW_MS);
-        const fixture = yield* cleanupFixture(settledDaysOnly);
-        fixture.setThreads([
-          shell({
-            branch: "feature",
-            worktreePath: fixture.worktree,
-            settledAt: at(0),
-            pullRequests: [pullRequestLink("closed")],
-          }),
-        ]);
-        expect((yield* fixture.service.runNow).counts.removed).toBe(1);
-        expect(yield* fixture.fs.exists(fixture.worktree)).toBe(false);
-      }),
-    ),
-  );
-
-  it.effect("keeps a settled checkout under merge cleanup until the pull request merges", () =>
+  it.effect.each([false, true])("merge cleanup, merged=%s", (merged) =>
     runCleanupTest(
       Effect.gen(function* () {
         yield* TestClock.setTime(NOW_MS);
@@ -4582,34 +4532,7 @@ describe("settled worktree kept for open work", () => {
         yield* fixture.command(remote, ["init", "--bare", "-b", "main"]);
         yield* fixture.command(fixture.repo, ["remote", "add", "origin", remote]);
         yield* fixture.command(fixture.repo, ["push", "origin", "main"]);
-        fixture.setThreads([
-          shell({
-            branch: "feature",
-            worktreePath: fixture.worktree,
-            settledAt: at(0),
-            issues: [issueLink()],
-          }),
-        ]);
-        expect((yield* fixture.service.runNow).entries[0]).toMatchObject({
-          outcome: "kept",
-          reason: "Open work still needs this checkout",
-        });
-        expect(yield* fixture.fs.exists(fixture.worktree)).toBe(true);
-      }),
-    ),
-  );
-
-  it.effect(
-    "still removes a settled checkout when merge cleanup finds the pull request merged",
-    () =>
-      runCleanupTest(
-        Effect.gen(function* () {
-          yield* TestClock.setTime(NOW_MS);
-          const fixture = yield* cleanupFixture(settledDaysAndMerge);
-          const remote = yield* fixture.fs.makeTempDirectoryScoped({ prefix: "cleanup-remote-" });
-          yield* fixture.command(remote, ["init", "--bare", "-b", "main"]);
-          yield* fixture.command(fixture.repo, ["remote", "add", "origin", remote]);
-          yield* fixture.command(fixture.repo, ["push", "origin", "main"]);
+        if (merged) {
           const head = (yield* fixture.command(fixture.worktree, [
             "rev-parse",
             "HEAD",
@@ -4627,21 +4550,23 @@ describe("settled worktree kept for open work", () => {
               updatedAt: "2026-06-09T12:00:00.000Z",
             } as GitManager.GitBranchPullRequest,
           });
-          fixture.setThreads([
-            shell({
-              branch: "feature",
-              worktreePath: fixture.worktree,
-              settledAt: at(0),
-              issues: [issueLink()],
-              pullRequests: [pullRequestLink("open")],
-            }),
-          ]);
-          expect((yield* fixture.service.runNow).entries[0]).toMatchObject({
-            outcome: "removed",
-            reason: "Pull request was merged",
-          });
-          expect(yield* fixture.fs.exists(fixture.worktree)).toBe(false);
-        }),
-      ),
+        }
+        fixture.setThreads([
+          shell({
+            branch: "feature",
+            worktreePath: fixture.worktree,
+            settledAt: at(0),
+            issues: [issueLink()],
+            pullRequests: [pullRequestLink("open")],
+          }),
+        ]);
+        expect((yield* fixture.service.runNow).entries[0]).toMatchObject(
+          merged
+            ? { outcome: "removed", reason: "Pull request was merged" }
+            : { outcome: "kept", reason: "Open work still needs this checkout" },
+        );
+        expect(yield* fixture.fs.exists(fixture.worktree)).toBe(!merged);
+      }),
+    ),
   );
 });

@@ -21,6 +21,7 @@ import type {
   ThreadId,
 } from "@t3tools/contracts";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
+import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
 import { resolveWorktreeCleanup } from "@t3tools/shared/projectSettings";
 import { resolveWorktreeT3Home } from "@t3tools/shared/devHome";
 import { makeDrainableWorker } from "@t3tools/shared/DrainableWorker";
@@ -314,23 +315,19 @@ export function storageCleanupPullRequestMerged(
   );
 }
 
-/** Settled-day cleanup holds a checkout a later round still needs. A merged snapshot does not. */
 export function settledCheckoutStillNeeded(
   thread: Pick<
     OrchestrationV2ThreadShell,
     "issues" | "pullRequests" | "linkedPullRequest" | "branchPullRequest"
   >,
 ): boolean {
-  const links = thread.pullRequests ?? [];
-  const open = links.some((link) => link.snapshot == null || link.snapshot.state === "open");
-  const merged = links.some((link) => link.snapshot?.state === "merged");
-  if (merged && !open) return false;
-  if ((thread.issues?.length ?? 0) > 0) return true;
-  if (open) return true;
-  // The snapshot list can lag a link the merge lookup below is able to see.
-  if ((thread.linkedPullRequest != null || thread.branchPullRequest != null) && links.length === 0)
-    return true;
-  return false;
+  const links = visibleThreadPullRequests(thread.pullRequests ?? []);
+  if (links.some((link) => link.snapshot == null || link.snapshot.state === "open")) return true;
+  if (links.some((link) => link.snapshot?.state === "merged")) return false;
+  return (
+    (thread.issues?.length ?? 0) > 0 ||
+    (links.length === 0 && (thread.linkedPullRequest != null || thread.branchPullRequest != null))
+  );
 }
 
 export class StorageCleanup extends Context.Service<
@@ -1496,16 +1493,10 @@ const make = Effect.gen(function* () {
         // A worktree is unchanged before its first commit, so only finished threads qualify.
         const unchangedApplies =
           settings.worktreeUnchanged && (settledThread !== undefined || thread.archivedAt !== null);
-        // Settled days alone must not take a checkout a later round still needs.
-        // Any thread on this path counts. A merged pull request does not hold it,
-        // and the merge lookup below can still remove a stale open snapshot.
+        // Merge cleanup can still remove a checkout with a stale open snapshot.
         const needsCheckout =
-          !deleted &&
-          !scratch &&
-          settled &&
-          group.some((member) => settledCheckoutStillNeeded(member));
-        const settledRemoves = settled && !needsCheckout;
-        let eligible = deleted || old || settledRemoves;
+          !scratch && settled && group.some((member) => settledCheckoutStillNeeded(member));
+        let eligible = deleted || old || (settled && !needsCheckout);
         let removalReason = deleted
           ? "thread was deleted"
           : old
