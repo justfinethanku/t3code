@@ -21,6 +21,7 @@ import type {
   ThreadId,
 } from "@t3tools/contracts";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
+import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
 import { resolveWorktreeCleanup } from "@t3tools/shared/projectSettings";
 import { resolveWorktreeT3Home } from "@t3tools/shared/devHome";
 import { makeDrainableWorker } from "@t3tools/shared/DrainableWorker";
@@ -311,6 +312,21 @@ export function storageCleanupPullRequestMerged(
       (pullRequest.headRef === worktree.branch &&
         pullRequest.baseRef === worktree.defaultBranch &&
         pullRequest.headSha === worktree.headSha))
+  );
+}
+
+export function settledCheckoutStillNeeded(
+  thread: Pick<
+    OrchestrationV2ThreadShell,
+    "issues" | "pullRequests" | "linkedPullRequest" | "branchPullRequest"
+  >,
+): boolean {
+  const links = visibleThreadPullRequests(thread.pullRequests ?? []);
+  if (links.some((link) => link.snapshot == null || link.snapshot.state === "open")) return true;
+  if (links.some((link) => link.snapshot?.state === "merged")) return false;
+  return (
+    (thread.issues?.length ?? 0) > 0 ||
+    (links.length === 0 && (thread.linkedPullRequest != null || thread.branchPullRequest != null))
   );
 }
 
@@ -1477,14 +1493,18 @@ const make = Effect.gen(function* () {
         // A worktree is unchanged before its first commit, so only finished threads qualify.
         const unchangedApplies =
           settings.worktreeUnchanged && (settledThread !== undefined || thread.archivedAt !== null);
-        let eligible = deleted || old || settled;
+        // Merge cleanup can still remove a checkout with a stale open snapshot.
+        const needsCheckout =
+          !scratch && settled && group.some((member) => settledCheckoutStillNeeded(member));
+        let eligible = deleted || old || (settled && !needsCheckout);
         let removalReason = deleted
           ? "thread was deleted"
           : old
             ? `inactive for ${Math.floor((now - activityAt) / DAY_MS)} days`
             : `settled for ${settledDays} days`;
-        const notDueReason =
-          !deleted && settings.worktreeAfterDays !== null
+        const notDueReason = needsCheckout
+          ? "open work still needs this checkout"
+          : !deleted && settings.worktreeAfterDays !== null
             ? `inactive for ${Math.floor((now - activityAt) / DAY_MS)} of ${settings.worktreeAfterDays} days`
             : settings.worktreeSettledAfterDays !== null
               ? settledFor === null
