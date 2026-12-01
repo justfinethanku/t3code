@@ -4,7 +4,19 @@ This runbook applies only to `justfinethanku/t3code`.
 
 Upstream's workflows ask for Blacksmith runners, which the fork does not have. Such a job stays queued until GitHub cancels it about a day later, and its pull request reads `UNSTABLE` instead of `CLEAN` throughout. The fork switches those workflows off in its GitHub Actions settings and keeps the files as upstream wrote them (FLEET-1939, 2026-11-30).
 
-**No check on the fork builds, lints, typechecks, or tests the code.** `CLEAN` only means the remaining checks did not fail. Prove a change locally with `vp run check:changed` and the tests it affects before merging it.
+**Format, lint, and typecheck run in [fork-check.yml](../../.github/workflows/fork-check.yml)** on the standard GitHub-hosted `ubuntu-24.04` runner (FLEET-1960). Checked on 2026-12-01 against the live [Actions billing](https://docs.github.com/en/billing/concepts/product-billing/github-actions) page and the [runners reference](https://docs.github.com/en/actions/reference/runners/github-hosted-runners): standard runners are free and unlimited on a public repository, and `ubuntu-24.04` is in that table (4 vCPU, 16 GB). Larger runners are billed even when the repository is public, so this workflow does not use them. The repository was public when this was checked. The job runs only when `github.repository` is `justfinethanku/t3code`.
+
+A pull request that fails that check does not read `CLEAN`. The housekeeping workflows that stay on still have to pass. This check does not run tests. Prove those locally with `vp run check:changed` and the tests the change affects before merging.
+
+The setup action caches the pnpm store. Cache past the included 10 GB per repository is billed, and this workflow uploads no artifacts, so leave the cache as that action already configures it.
+
+## Fork check
+
+| File                               | When it runs                | Runner         |
+| ---------------------------------- | --------------------------- | -------------- |
+| `.github/workflows/fork-check.yml` | every PR and push to `main` | `ubuntu-24.04` |
+
+`vp check` is format and lint. `vp run typecheck` is the typecheck. The checkout skips `.repos/`, the same way upstream CI does.
 
 ## Switched off
 
@@ -28,11 +40,11 @@ Turn one back on with `gh workflow enable <file> -R justfinethanku/t3code`.
 ## Why not run them
 
 - The Spark's runners cannot run this CI as written. They are ARM64 containers without `sudo`, several steps call `sudo apt-get`, and one job needs macOS. The fork is also public, so a self-hosted runner there is exposed to pull requests from strangers.
-- Pointing `runs-on` at GitHub-hosted runners means editing upstream's files. `ci.yml` changed in 41 upstream commits between 2026-10-01 and 2026-11-30, so those edits would keep conflicting on rebase.
+- Pointing `runs-on` in upstream's files at a GitHub-hosted runner would conflict on rebase. `ci.yml` changed in 41 upstream commits between 2026-10-01 and 2026-11-30. `fork-check.yml` is a new file, so a rebase leaves it in place.
 
 ## After a rebase onto upstream
 
-A workflow upstream adds or renames arrives switched on. If a check stays queued, find its workflow and switch it off:
+A workflow upstream adds or renames arrives switched on. If a check stays queued, find its workflow and switch it off. Leave `fork-check.yml` switched on. If upstream adds a file with that same name, the rebase conflicts; keep this fork's copy, including the repository guard.
 
 ```bash
 gh run list -R justfinethanku/t3code --status queued
