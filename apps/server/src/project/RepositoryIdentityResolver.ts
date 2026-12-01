@@ -160,7 +160,11 @@ const pickPrimaryRemote = Effect.fn("RepositoryIdentityResolver.pickPrimaryRemot
     const host = parseGitRemoteHost(yield* sshResolvedRemoteUrl(remoteUrl))?.host;
     if (host) {
       // glab can name a project with no matching fetch remote. Review checkouts verify the URL.
-      return { remoteName: gitlab.remoteName, remoteUrl: `https://${host}/${gitlab.repository}` };
+      const scheme = /^http:\/\//iu.test(remoteUrl) ? "http" : "https";
+      return {
+        remoteName: gitlab.remoteName,
+        remoteUrl: `${scheme}://${host}/${gitlab.repository}`,
+      };
     }
   }
 
