@@ -132,7 +132,7 @@ export const layerObserver = Layer.effect(
     const repositoryRefreshes = yield* FiberMap.make<ThreadId>();
     const identityRefreshes = yield* FiberMap.make<ProjectId>();
     // A turn can add the first remote (`git remote add`, `gh repo create --push`), which the
-    // enrichment and resolver caches would otherwise keep reporting as missing for a minute.
+    // identity caches would otherwise keep reporting as missing for a minute.
     const refreshMissingRepositoryIdentity = Effect.fn(
       "RunFinalizationService.refreshMissingRepositoryIdentity",
     )(
