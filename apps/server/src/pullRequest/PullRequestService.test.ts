@@ -2311,6 +2311,42 @@ it.effect("resolves a project's repository identity when its shell has none cach
   }),
 );
 
+it.effect("lists the resolver's repository while the project shell still names the old one", () =>
+  Effect.gen(function* () {
+    const stale = project({
+      id: "web",
+      title: "web",
+      workspaceRoot: "/web",
+      repository: "upstream/web",
+    });
+    let current = stale.repositoryIdentity ?? null;
+    const listed: string[] = [];
+    const service = yield* makeService({
+      projects: [stale],
+      providers: [
+        fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+          listChangeRequests: ({ repository }) =>
+            Effect.sync(() => {
+              listed.push(repository);
+              return { items: [], truncated: false, continues: false };
+            }),
+        }),
+      ],
+      resolveRepositoryIdentity: () => Effect.sync(() => current),
+    });
+
+    yield* service.list({ state: "open" });
+    current =
+      project({ id: "web", title: "web", workspaceRoot: "/web", repository: "fork/web" })
+        .repositoryIdentity ?? null;
+    // Past the 30 seconds a listing is cached for.
+    yield* TestClock.adjust("31 seconds");
+    yield* service.list({ state: "open" });
+
+    assert.deepStrictEqual(listed, ["upstream/web", "fork/web"]);
+  }),
+);
+
 it.effect("routes a hosted reference to another repository through a project on that host", () =>
   Effect.gen(function* () {
     const seen: Array<{ cwd: string; repository: string; host: string }> = [];

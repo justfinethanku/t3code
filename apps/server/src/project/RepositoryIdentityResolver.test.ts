@@ -320,7 +320,7 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
 
         yield* git(root, ["--git-dir", bareGitDir, "remote", "remove", "origin"]);
         for (const projectRoot of projectRoots) {
-          expect(yield* resolver.resolve(projectRoot, { refresh: true })).toBeNull();
+          expect(yield* resolver.resolve(projectRoot)).toBeNull();
         }
       }).pipe(Effect.provide(RepositoryIdentityResolver.layer)),
   );
@@ -392,7 +392,7 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
   );
 
   it.effect.each(["add", "replace"] as const)(
-    "refreshes a marked upstream after %s before cache expiry",
+    "reads a marked upstream after %s before cache expiry",
     (change) =>
       Effect.gen(function* () {
         const fileSystem = yield* FileSystem.FileSystem;
@@ -420,8 +420,7 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
           "git@github.com:T3Tools/t3code.git",
         ]);
         yield* git(cwd, ["config", "remote.upstream.gh-resolved", "base"]);
-        expect(yield* resolver.resolve(cwd)).toEqual(initialIdentity);
-        const identity = yield* resolver.resolve(cwd, { refresh: true });
+        const identity = yield* resolver.resolve(cwd);
 
         expect(identity).not.toBeNull();
         expect(identity?.locator.remoteName).toBe("upstream");
@@ -429,6 +428,60 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
         expect(identity?.displayName).toBe("T3Tools/t3code");
         expect(yield* resolver.resolve(cwd)).toEqual(identity);
       }).pipe(Effect.provide(RepositoryIdentityResolver.layer)),
+  );
+
+  it.effect("caches an identity until git rewrites the config of its repository", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const cwd = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-repository-identity-config-change-test-",
+      });
+      const worktreeParent = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-repository-identity-config-change-worktree-",
+      });
+      const worktree = path.join(worktreeParent, "linked");
+
+      yield* git(cwd, ["init"]);
+      yield* git(cwd, ["remote", "add", "origin", "git@github.com:julius/t3code-fork.git"]);
+      yield* git(cwd, ["remote", "add", "upstream", "git@github.com:T3Tools/t3code.git"]);
+      yield* git(cwd, ["config", "remote.upstream.gh-resolved", "base"]);
+      yield* git(cwd, [
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.test",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "initial",
+      ]);
+      yield* git(cwd, ["worktree", "add", worktree]);
+
+      const runner = yield* ProcessRunner.ProcessRunner;
+      let runs = 0;
+      const resolver = yield* RepositoryIdentityResolver.make().pipe(
+        Effect.provideService(ProcessRunner.ProcessRunner, {
+          run: (input) =>
+            Effect.suspend(() => {
+              runs += 1;
+              return runner.run(input);
+            }),
+        }),
+      );
+      const remoteNames = Effect.forEach([cwd, worktree], (root) =>
+        resolver.resolve(root).pipe(Effect.map((identity) => identity?.locator.remoteName)),
+      );
+
+      expect(yield* remoteNames).toEqual(["upstream", "upstream"]);
+      const runsWhenCached = runs;
+      expect(yield* remoteNames).toEqual(["upstream", "upstream"]);
+      expect(runs).toBe(runsWhenCached);
+
+      // A linked worktree reads its remotes from the main checkout's config.
+      yield* git(cwd, ["config", "--unset", "remote.upstream.gh-resolved"]);
+      expect(yield* remoteNames).toEqual(["origin", "origin"]);
+    }).pipe(Effect.provide(ProcessRunner.layer)),
   );
 
   it.effect("uses origin for an unmarked fork that also has an upstream remote", () =>

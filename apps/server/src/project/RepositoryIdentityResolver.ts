@@ -11,6 +11,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 
 import * as ProcessRunner from "../processRunner.ts";
@@ -19,7 +20,8 @@ import { explicitBareRepositoryEnv, unsetInheritedRepositoryEnv } from "../vcs/V
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
 const DEFAULT_REPOSITORY_IDENTITY_CACHE_CAPACITY = 512;
-// Minute-by-minute sweeps need cached hits; clone, publish and PR discovery force refresh.
+// Minute-by-minute sweeps need cached hits. A rewritten repository config misses at once; changes
+// elsewhere (global or included config, ssh config) wait for the TTL or a forced refresh.
 const DEFAULT_POSITIVE_CACHE_TTL = Duration.minutes(15);
 const DEFAULT_NEGATIVE_CACHE_TTL = Duration.minutes(1);
 
@@ -251,9 +253,17 @@ function buildRepositoryIdentity(input: {
   };
 }
 
+interface RepositoryLocation {
+  readonly rootPath: string;
+  readonly isBare: boolean;
+  // Holds the remotes. A linked worktree shares its main checkout's file.
+  readonly configPath: string;
+}
+
 class RepositoryIdentityCacheKey extends Data.Class<{
   readonly rootPath: string;
   readonly isBare: boolean;
+  readonly configStamp: string;
 }> {}
 
 const gitEnv = (platform: NodeJS.Platform): NodeJS.ProcessEnv => ({
@@ -261,7 +271,7 @@ const gitEnv = (platform: NodeJS.Platform): NodeJS.ProcessEnv => ({
   ...explicitBareRepositoryEnv(process.env, platform),
 });
 
-const resolveRepositoryIdentityCacheKey = Effect.fn("RepositoryIdentityResolver.resolveCacheKey")(
+const resolveRepositoryLocation = Effect.fn("RepositoryIdentityResolver.resolveLocation")(
   function* (cwd: string) {
     const processRunner = yield* ProcessRunner.ProcessRunner;
     const fileSystem = yield* FileSystem.FileSystem;
@@ -291,9 +301,23 @@ const resolveRepositoryIdentityCacheKey = Effect.fn("RepositoryIdentityResolver.
     if (topLevelResult.value.code === 0) {
       // Git appends LF on every platform; a preceding CR belongs to the path.
       const rootPath = topLevelResult.value.stdout.replace(/\n$/, "");
-      return rootPath.length > 0
-        ? new RepositoryIdentityCacheKey({ rootPath, isBare: false })
-        : null;
+      if (rootPath.length === 0) return null;
+      const commonDirResult = yield* processRunner
+        .run({
+          command: "git",
+          args: ["-C", rootPath, "rev-parse", "--git-common-dir"],
+          env,
+          timeoutBehavior: "timedOutResult",
+        })
+        .pipe(Effect.option);
+      if (commonDirResult._tag === "None" || commonDirResult.value.code !== 0) return null;
+      // Relative to the folder git ran in.
+      const commonDir = commonDirResult.value.stdout.replace(/\n$/, "");
+      return {
+        rootPath,
+        isBare: false,
+        configPath: path.resolve(rootPath, commonDir, "config"),
+      } satisfies RepositoryLocation;
     }
 
     // Explicit Git directories preserve safe.bareRepository=explicit for both layouts.
@@ -338,7 +362,11 @@ const resolveRepositoryIdentityCacheKey = Effect.fn("RepositoryIdentityResolver.
       const rootPath = rootLines.join("\n").replace(/\n$/, "");
       // A checkout's .git directory contains remotes but is not a project root.
       return isBare === "true" && rootPath.length > 0
-        ? new RepositoryIdentityCacheKey({ rootPath, isBare: true })
+        ? ({
+            rootPath,
+            isBare: true,
+            configPath: path.join(rootPath, "config"),
+          } satisfies RepositoryLocation)
         : null;
     }
     return null;
@@ -411,9 +439,9 @@ export const make = Effect.fn("RepositoryIdentityResolver.make")(function* (
       onFailure: () => Duration.zero,
     });
 
-  const repositoryRootCache = yield* Cache.makeWith<string, RepositoryIdentityCacheKey | null>(
+  const repositoryRootCache = yield* Cache.makeWith<string, RepositoryLocation | null>(
     (cwd) =>
-      resolveRepositoryIdentityCacheKey(cwd).pipe(
+      resolveRepositoryLocation(cwd).pipe(
         Effect.provideService(ProcessRunner.ProcessRunner, processRunner),
         Effect.provideService(FileSystem.FileSystem, fileSystem),
         Effect.provideService(Path.Path, path),
@@ -436,11 +464,25 @@ export const make = Effect.fn("RepositoryIdentityResolver.make")(function* (
     { capacity: cacheCapacity, timeToLive },
   );
 
+  // `git remote` and `gh repo set-default` replace the config file, which changes this stamp.
+  // One stat per resolve is far cheaper than asking git.
+  const readConfigStamp = (configPath: string) =>
+    fileSystem.stat(configPath).pipe(
+      Effect.map(
+        (info) =>
+          `${Option.getOrUndefined(info.mtime)?.getTime()}:${info.size}:${Option.getOrUndefined(info.ino)}`,
+      ),
+      Effect.orElseSucceed(() => ""),
+    );
+
   const resolve: RepositoryIdentityResolver["Service"]["resolve"] = Effect.fnUntraced(
     function* (cwd, options) {
       if (options?.refresh) yield* Cache.invalidate(repositoryRootCache, cwd);
-      const cacheKey = yield* Cache.get(repositoryRootCache, cwd);
-      if (cacheKey === null) return null;
+      const location = yield* Cache.get(repositoryRootCache, cwd);
+      if (location === null) return null;
+      const { rootPath, isBare, configPath } = location;
+      const configStamp = yield* readConfigStamp(configPath);
+      const cacheKey = new RepositoryIdentityCacheKey({ rootPath, isBare, configStamp });
       if (options?.refresh) yield* Cache.invalidate(repositoryIdentityCache, cacheKey);
       return yield* Cache.get(repositoryIdentityCache, cacheKey);
     },
