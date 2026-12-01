@@ -22,6 +22,7 @@ import {
 } from "../../threadAccess.ts";
 import type * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
+import * as ThreadRedaction from "../../../orchestration-v2/ThreadRedaction.ts";
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
 import * as ScheduledTasks from "../../../scheduledTasks/ScheduledTaskService.ts";
 import { queuedRunsInDeliveryOrder } from "../../../orchestration-v2/QueuedRunOrder.ts";
@@ -282,6 +283,30 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
         return { sequence: result.sequence };
       }),
     ),
+  ),
+  t3_thread_redact: McpToolAccess.writesEnvironment((input) =>
+    Effect.gen(function* () {
+      const scope = yield* McpInvocationContext.McpInvocationContext;
+      if (scope.thread !== undefined) {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message:
+            "Run `t3 thread redact` from a shell instead. A tool call records its arguments in the calling thread.",
+        });
+      }
+      const redaction = yield* ThreadRedaction.ThreadRedaction;
+      return yield* redaction
+        .redact({
+          threadId: input.threadId,
+          span: input.span,
+          replacement: input.replacement ?? ThreadRedaction.DEFAULT_REDACTION_REPLACEMENT,
+        })
+        .pipe(
+          Effect.mapError(
+            (error) => new OrchestratorMcpFailure({ code: error.code, message: error.detail }),
+          ),
+        );
+    }),
   ),
   t3_submit_output: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
