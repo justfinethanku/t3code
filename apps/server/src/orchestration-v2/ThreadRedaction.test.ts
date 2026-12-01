@@ -189,6 +189,66 @@ it.layer(NodeServices.layer)("ThreadRedaction", (it) => {
     ),
   );
 
+  it.effect("replaces a token next to colour codes, which JSON stores as \\u escapes", () =>
+    withDatabase((dbPath) =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const redaction = yield* ThreadRedaction.ThreadRedaction;
+        yield* seedThread(THREAD, SECRET);
+        const coloured = `\x1b[32mexport TOKEN=${SECRET}\x1b[0m`;
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_turn_items
+            (turn_item_id, thread_id, ordinal, type, status, updated_at, payload_json)
+          VALUES ('item:coloured', ${THREAD}, 2, 'command', 'completed', ${AT},
+            ${JSON.stringify({ output: coloured })})
+        `;
+
+        const result = yield* redaction.redact({
+          threadId: THREAD,
+          span: SECRET,
+          replacement: "[redacted]",
+        });
+
+        assert.equal(result.copies, 7);
+        const [item] = yield* sql<{ readonly payload: string }>`
+          SELECT payload_json AS payload FROM orchestration_v2_projection_turn_items
+          WHERE turn_item_id = 'item:coloured'
+        `;
+        assert.deepEqual(JSON.parse(item!.payload), {
+          output: "\x1b[32mexport TOKEN=[redacted]\x1b[0m",
+        });
+        assert.equal(yield* fileCopies(dbPath, SECRET), 0);
+      }),
+    ),
+  );
+
+  it.effect("redacts messages where SQLite built no message search index", () =>
+    withDatabase((dbPath) =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const redaction = yield* ThreadRedaction.ThreadRedaction;
+        // As migration 69 leaves it where SQLite lacks the index's FTS5 options.
+        for (const trigger of ["insert", "update", "delete"]) {
+          yield* sql.unsafe(`DROP TRIGGER orchestration_v2_message_search_${trigger}`);
+        }
+        yield* sql`DROP TABLE orchestration_v2_message_search`;
+        yield* seedThread(THREAD, SECRET);
+
+        const result = yield* redaction.redact({
+          threadId: THREAD,
+          span: SECRET,
+          replacement: "[redacted]",
+        });
+
+        assert.isTrue(
+          result.tables.some((entry) => entry.table === "orchestration_v2_projection_messages"),
+        );
+        assert.isFalse(result.searchIndexRewritten);
+        assert.equal(yield* fileCopies(dbPath, SECRET), 0);
+      }),
+    ),
+  );
+
   it.effect("refuses a copy stored with escapes T3 does not write, and changes nothing", () =>
     withDatabase(() =>
       Effect.gen(function* () {

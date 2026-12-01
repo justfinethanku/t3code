@@ -185,20 +185,6 @@ const make = Effect.gen(function* () {
       let copies = 0;
       for (const column of target.columns) {
         const c = quote(column);
-        // A copy JSON stores with \u or \/ escapes is not one of the forms; refuse rather than leave it.
-        const [encoded] = yield* sql.unsafe<{ readonly count: number }>(
-          `SELECT COUNT(*) AS count FROM ${quote(target.table)} AS record,
-             json_tree(CASE WHEN json_valid(record.${c}) THEN record.${c} ELSE 'null' END) AS node
-           WHERE (${scopeOf("record")}) AND (instr(record.${c}, '\\u') > 0 OR instr(record.${c}, '\\/') > 0)
-             AND node.type = 'text' AND instr(node.atom, ?) > 0`,
-          [...scopeParams, span],
-        );
-        if ((encoded?.count ?? 0) > 0) {
-          return yield* new ThreadRedactionError({
-            code: "invalid_request",
-            detail: `${encoded?.count} value(s) in ${target.table} hold the span with escapes T3 does not write, so it cannot be replaced in place. Nothing was changed.`,
-          });
-        }
         if (rows === 0) continue;
         // Longest form first, so an escaped copy is replaced whole.
         const replaced = forms.reduce((value) => `replace(${value}, ?, ?)`, c);
@@ -231,11 +217,34 @@ const make = Effect.gen(function* () {
         ]);
         copies += found.copies;
       }
+      for (const column of target.columns) {
+        const c = quote(column);
+        // A copy stored with escapes JSON.stringify does not write is none of the forms. Only a
+        // value with a backslash can hold one; refuse rather than leave it.
+        const [encoded] = yield* sql.unsafe<{ readonly count: number }>(
+          `SELECT COUNT(*) AS count FROM ${quote(target.table)} AS record,
+             json_tree(CASE WHEN json_valid(record.${c}) THEN record.${c} ELSE 'null' END) AS node
+           WHERE (${scopeOf("record")}) AND instr(record.${c}, '\\') > 0
+             AND node.type = 'text' AND instr(node.atom, ?) > 0`,
+          [...scopeParams, span],
+        );
+        if ((encoded?.count ?? 0) > 0) {
+          return yield* new ThreadRedactionError({
+            code: "invalid_request",
+            detail: `${encoded?.count} value(s) in ${target.table} hold the span in an escaped form T3 cannot rewrite in place. Nothing was changed.`,
+          });
+        }
+      }
       if (rows > 0) tables.push({ table: target.table, rows, copies });
     }
 
-    const messagesChanged = tables.some((entry) => entry.table === MESSAGES_TABLE);
-    if (messagesChanged) {
+    // Migration 69 leaves the index out where SQLite lacks its FTS5 options.
+    const searchIndex = yield* sql`
+      SELECT 1 FROM sqlite_master WHERE name = ${MESSAGE_SEARCH_TABLE}
+    `;
+    const searchIndexRewritten =
+      searchIndex.length > 0 && tables.some((entry) => entry.table === MESSAGES_TABLE);
+    if (searchIndexRewritten) {
       // Contentless FTS5 keeps a deleted row's trigrams in its segments until they merge.
       yield* sql.unsafe(
         `INSERT INTO ${MESSAGE_SEARCH_TABLE} (${MESSAGE_SEARCH_TABLE}) VALUES ('optimize')`,
@@ -244,7 +253,7 @@ const make = Effect.gen(function* () {
     return {
       copies: tables.reduce((total, entry) => total + entry.copies, 0),
       tables,
-      searchIndexRewritten: messagesChanged,
+      searchIndexRewritten,
     };
   });
 
