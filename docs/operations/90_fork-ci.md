@@ -2,7 +2,7 @@
 
 This runbook applies only to `justfinethanku/t3code`.
 
-Upstream's workflows ask for Blacksmith runners, which the fork does not have. Such a job stays queued, and its pull request reads `UNSTABLE` instead of `CLEAN`. The fork switches those workflows off in its GitHub Actions settings and keeps the files as upstream wrote them (FLEET-1939, 2026-11-30).
+Upstream's workflows ask for Blacksmith runners, which the fork does not have. Such a job stays queued until GitHub cancels it about a day later, and its pull request reads `UNSTABLE` instead of `CLEAN` throughout. The fork switches those workflows off in its GitHub Actions settings and keeps the files as upstream wrote them (FLEET-1939, 2026-11-30).
 
 **No check on the fork builds, lints, typechecks, or tests the code.** `CLEAN` only means the remaining checks did not fail. Prove a change locally with `vp run check:changed` and the tests it affects before merging it.
 
