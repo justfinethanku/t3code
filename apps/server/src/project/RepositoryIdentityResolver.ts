@@ -96,10 +96,10 @@ function parseRemoteFetchUrls(
 // `gh repo set-default` marks one remote with `base`, or with OWNER/REPO when it picked a
 // parent repository. gh reads PRs from that repository, so the identity follows the mark when
 // a remote fetches it. The locator must name a real remote: review checkouts fetch through it.
-function pickMarkedRemote(
+const pickMarkedRemote = Effect.fn("RepositoryIdentityResolver.pickMarkedRemote")(function* (
   remotes: ReadonlyMap<string, string>,
   resolved: string,
-): { readonly remoteName: string; readonly remoteUrl: string } | null {
+) {
   const marks = resolved.split("\n").flatMap((line) => {
     const match = /^remote\.(.+)\.gh-resolved\s+(\S+)$/u.exec(line.trim());
     const remoteUrl = match?.[1] === undefined ? undefined : remotes.get(match[1]);
@@ -111,26 +111,34 @@ function pickMarkedRemote(
   const [mark, ...others] = marks;
   if (!mark || others.length > 0) return null;
   if (mark.value === "base") return { remoteName: mark.remoteName, remoteUrl: mark.remoteUrl };
-  // Compare hosts with HTTP ports kept: one hostname can serve separate forges on two ports.
-  const host = parseGitRemoteHost(mark.remoteUrl)?.host;
+  // Compare the hosts SSH aliases point at, with HTTP ports kept: one hostname can serve
+  // separate forges on two ports.
+  const hostOf = (url: string) =>
+    sshResolvedRemoteUrl(url).pipe(Effect.map((target) => parseGitRemoteHost(target)?.host));
+  const host = yield* hostOf(mark.remoteUrl);
   const markedPath = mark.value.toLowerCase();
-  const [remoteName, remoteUrl] =
-    [...remotes.entries()].find(
-      ([, url]) =>
-        parseGitRemoteHost(url)?.host === host &&
-        normalizeGitRemoteUrl(url).split("/").slice(1).join("/") === markedPath,
-    ) ?? [];
-  return remoteName && remoteUrl ? { remoteName, remoteUrl } : null;
-}
+  for (const [remoteName, remoteUrl] of remotes) {
+    if (normalizeGitRemoteUrl(remoteUrl).split("/").slice(1).join("/") !== markedPath) continue;
+    if ((yield* hostOf(remoteUrl)) === host) return { remoteName, remoteUrl };
+  }
+  return null;
+});
 
-function pickPrimaryRemote(
+const pickPrimaryRemote = Effect.fn("RepositoryIdentityResolver.pickPrimaryRemote")(function* (
   remotes: ReadonlyMap<string, string>,
   resolved: string,
-): { readonly remoteName: string; readonly remoteUrl: string } | null {
-  const marked = pickMarkedRemote(remotes, resolved);
+) {
+  const marked = yield* pickMarkedRemote(remotes, resolved);
   if (marked) return marked;
 
-  for (const preferredRemoteName of ["upstream", "origin"] as const) {
+  // An unmarked fork stays on origin. GitLab is the exception: `glab` opens merge requests in
+  // upstream, so they are read there too.
+  const upstreamUrl = remotes.get("upstream") ?? "";
+  const preferred =
+    sourceControlDefinitions.recognizeRemote(upstreamUrl)?.kind === "gitlab"
+      ? ["upstream"]
+      : ["origin", "upstream"];
+  for (const preferredRemoteName of preferred) {
     const remoteUrl = remotes.get(preferredRemoteName);
     if (remoteUrl) {
       return { remoteName: preferredRemoteName, remoteUrl };
@@ -140,7 +148,7 @@ function pickPrimaryRemote(
   const [remoteName, remoteUrl] =
     [...remotes.entries()].toSorted(([left], [right]) => left.localeCompare(right))[0] ?? [];
   return remoteName && remoteUrl ? { remoteName, remoteUrl } : null;
-}
+});
 
 function repositoryPathOf(canonicalKey: string, remoteUrl: string): string {
   const canonicalPath = canonicalKey.split("/").slice(1).join("/");
@@ -371,7 +379,7 @@ const resolveRepositoryIdentityFromCacheKey = Effect.fn(
     remoteResult.value.stdout,
     parseConfiguredRemoteUrls(resolved),
   );
-  const remote = pickPrimaryRemote(remotes, resolved);
+  const remote = yield* pickPrimaryRemote(remotes, resolved);
   if (!remote) return null;
   const originUrl = remotes.get("origin");
   const keyUrl = yield* sshResolvedRemoteUrl(remote.remoteUrl);

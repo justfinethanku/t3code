@@ -218,6 +218,12 @@ Use a thread's Git actions to commit, push, and create a pull request. T3 Code c
 messages, review titles, and descriptions from your changes. Descriptions also draw on the work in
 the thread, including the checks it ran.
 
+In a GitHub fork with both `origin` and `upstream` remotes, T3 Code lists pull requests and issues
+from `origin` and opens new pull requests there. To work with the parent repository instead, run
+`gh repo set-default OWNER/REPO` in the checkout, naming the parent. A default already set this way
+stays in effect. The pull request list can take several minutes to follow a change. A GitLab fork
+keeps using `upstream`.
+
 An existing fork PR can appear beside the branch even if you pushed without setting an upstream.
 If its badge is missing because several remotes hold that branch, set the branch's upstream to
 the intended remote with `git branch --set-upstream-to=<remote>/<branch>`.

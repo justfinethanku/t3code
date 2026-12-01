@@ -295,7 +295,7 @@ describe("GitHubSourceControlProvider repository resolution", () => {
     }),
   );
 
-  it.effect("reads the repository gh would pick from the remotes", () => {
+  it.effect("reads an unmarked fork through its origin remote", () => {
     const paths: string[] = [];
     const { layer } = harness({
       remotes: remotesOutput(
@@ -307,9 +307,9 @@ describe("GitHubSourceControlProvider repository resolution", () => {
           Effect.sync(() => {
             paths.push(`${input.host} ${input.path}`);
             return restResponse({
-              full_name: "acme/web",
-              html_url: "https://github.com/acme/web",
-              ssh_url: "git@github.com:acme/web.git",
+              full_name: "me/web",
+              html_url: "https://github.com/me/web",
+              ssh_url: "git@github.com:me/web.git",
               default_branch: "trunk",
             });
           }),
@@ -318,7 +318,7 @@ describe("GitHubSourceControlProvider repository resolution", () => {
     return Effect.gen(function* () {
       const gh = yield* GitHubSourceControlProvider.make;
       assert.strictEqual(yield* gh.getDefaultBranch({ cwd: "/repo" }), "trunk");
-      assert.deepStrictEqual(paths, ["github.com repos/acme/web"]);
+      assert.deepStrictEqual(paths, ["github.com repos/me/web"]);
     }).pipe(Effect.provide(layer));
   });
 
@@ -590,6 +590,7 @@ describe("GitHubSourceControlProvider writes", () => {
         ["origin", "git@github.com:me/web.git"],
         ["upstream", "git@github.com:acme/web.git"],
       ),
+      resolved: "remote.upstream.gh-resolved base",
       api: {
         rest: (input) =>
           Effect.sync(() => {
@@ -1273,7 +1274,13 @@ it.live.each([
 });
 
 it.effect.each([
-  { host: "github.com", resolved: "", envRepository: "", expected: "acme/web" },
+  { host: "github.com", resolved: "", envRepository: "", expected: "me/web" },
+  {
+    host: "github.com",
+    resolved: "remote.upstream.gh-resolved base",
+    envRepository: "",
+    expected: "acme/web",
+  },
   {
     host: "code.example.test",
     resolved: "remote.origin.gh-resolved base",
@@ -1305,7 +1312,9 @@ it.effect.each([
       api: {
         rest: (input) =>
           Effect.sync(() => {
-            targets.push(`${input.host}/${input.path}`);
+            const [path, query] = input.path.split("?");
+            targets.push(`${input.host}/${path}`);
+            if (query !== undefined) return restResponse([]);
             return restResponse({
               full_name: expected,
               html_url: `https://${host}/${expected}`,
@@ -1333,6 +1342,7 @@ it.effect.each([
         },
       };
       yield* provider.getDefaultBranch(input);
+      yield* provider.listChangeRequests({ ...input, headSelector: "me:feature", state: "open" });
       yield* provider.createChangeRequest({
         ...input,
         baseRefName: "main",
@@ -1342,6 +1352,7 @@ it.effect.each([
       });
       assert.deepStrictEqual(targets, [
         `${host}/repos/${expected}`,
+        `${host}/repos/${expected}/pulls`,
         `${host}/repos/${expected}/pulls`,
       ]);
       assert.deepStrictEqual(
