@@ -14,9 +14,19 @@ import * as GitLabCli from "./GitLabCli.ts";
 import { userFacingSourceControlDetail } from "@t3tools/source-control-core/server/SourceControlProvider";
 
 const mockedRun = vi.fn<SourceControlHost.SourceControlHost["Service"]["process"]["run"]>();
+const readGitConfig = vi.fn(() => "");
 const layer = it.layer(
   GitLabCli.layer.pipe(
-    Layer.provide(TestSourceControlHost.layer({ process: { run: mockedRun } })),
+    Layer.provide(
+      TestSourceControlHost.layer({
+        process: {
+          run: (input) =>
+            input.command === "git"
+              ? Effect.succeed(processOutput(readGitConfig()))
+              : mockedRun(input),
+        },
+      }),
+    ),
     Layer.provideMerge(NodeServices.layer),
   ),
 );
@@ -33,9 +43,62 @@ function processOutput(stdout: string): SourceControlHost.SourceControlProcessOu
 
 afterEach(() => {
   mockedRun.mockReset();
+  readGitConfig.mockReset();
 });
 
 layer("GitLabCli.layer", (it) => {
+  it.effect.each([
+    { host: "gitlab.com", mark: "", pinsOrigin: true },
+    { host: "code.example.test", mark: "remote.upstream.glab-resolved head", pinsOrigin: true },
+    { host: "code.example.test", mark: "remote.upstream.glab-resolved base", pinsOrigin: false },
+    {
+      host: "gitlab.com",
+      mark: "remote.origin.glab-resolved-base base:team/sub/project",
+      pinsOrigin: false,
+    },
+  ])("uses one checkout target for list, default branch and create ($host, $mark)", (test) =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const bodyFile = yield* fileSystem.makeTempFileScoped({ prefix: "t3-gitlab-mr-body-" });
+      const glab = yield* GitLabCli.GitLabCli;
+      readGitConfig.mockReturnValue(
+        [
+          `remote.origin.url https://${test.host}/user/sub/project.git`,
+          `remote.upstream.url https://${test.host}/team/sub/project.git`,
+          test.mark,
+        ].join("\n"),
+      );
+      mockedRun
+        .mockReturnValueOnce(Effect.succeed(processOutput("[]")))
+        .mockReturnValueOnce(Effect.succeed(processOutput('{"default_branch":"main"}')))
+        .mockReturnValueOnce(Effect.succeed(processOutput("{}")));
+      const headSelector = "feature/fix";
+      yield* glab.listMergeRequests({ cwd: "/repo", headSelector, state: "open" });
+      const baseBranch = yield* glab.getDefaultBranch({ cwd: "/repo" });
+      assert.strictEqual(baseBranch, "main");
+      yield* glab.createMergeRequest({
+        cwd: "/repo",
+        baseBranch: "main",
+        headSelector,
+        title: "Fix remote flow",
+        bodyFile,
+      });
+
+      const calls = mockedRun.mock.calls.map(([input]) => input);
+      expect(calls.map(({ args }) => args.slice(0, 2))).toEqual([
+        ["mr", "list"],
+        ["api", "projects/:fullpath"],
+        ["api", "--method"],
+      ]);
+      expect(calls[2]?.args).toContain("projects/:fullpath/merge_requests");
+      for (const { env } of calls) {
+        expect(Object.values(env ?? {}).includes("remote.origin.glab-resolved")).toBe(
+          test.pinsOrigin,
+        );
+      }
+    }).pipe(Effect.scoped),
+  );
+
   it.effect("parses merge request view output", () =>
     Effect.gen(function* () {
       mockedRun.mockReturnValueOnce(

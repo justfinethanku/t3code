@@ -323,6 +323,8 @@ it.effect.each([
     const host = TestSourceControlHost.layer({
       process: {
         run: (input) => {
+          if (input.command === "git")
+            return Effect.succeed(TestSourceControlHost.processOutput(""));
           requests.push(input.args);
           if (input.args[1] === "projects/:fullpath") {
             return Effect.succeed(processOutput(JSON.stringify({ id: 100, path: "t3code" })));

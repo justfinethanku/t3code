@@ -54,6 +54,7 @@ it.effect("lists a nested-group fork's merge requests by source branch and names
               process: {
                 run: (input) =>
                   Effect.sync(() => {
+                    if (input.command === "git") return TestSourceControlHost.processOutput("");
                     calls.push(input);
                     return TestSourceControlHost.processOutput(output);
                   }),
@@ -142,6 +143,7 @@ it.effect("names a fork merge request's source project from real glab list outpu
               process: {
                 run: (input) =>
                   Effect.sync(() => {
+                    if (input.command === "git") return TestSourceControlHost.processOutput("");
                     if (input.args[0] !== "api") return TestSourceControlHost.processOutput(output);
                     apiCalls.push(input.args);
                     return TestSourceControlHost.processOutput(

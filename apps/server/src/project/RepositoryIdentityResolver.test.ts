@@ -494,6 +494,8 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
       yield* git(cwd, ["init"]);
       yield* git(cwd, ["remote", "add", "upstream", "git@github.com:T3Tools/t3code.git"]);
       yield* git(cwd, ["remote", "add", "origin", "git@github.com:julius/t3code-fork.git"]);
+      yield* git(cwd, ["remote", "add", "mirror", "git@gitlab.com:julius/t3code.git"]);
+      yield* git(cwd, ["config", "remote.mirror.glab-resolved-base", "base"]);
 
       const resolver = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
       const identity = yield* resolver.resolve(cwd);
@@ -506,22 +508,31 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
     }).pipe(Effect.provide(RepositoryIdentityResolver.layer)),
   );
 
-  it.effect("keeps an unmarked GitLab fork on the upstream glab opens merge requests in", () =>
-    Effect.gen(function* () {
-      const fileSystem = yield* FileSystem.FileSystem;
-      const cwd = yield* fileSystem.makeTempDirectoryScoped({
-        prefix: "t3-repository-identity-gitlab-fork-test-",
-      });
+  it.effect.each(["gitlab.com", "code.example.test"])(
+    "uses origin for an unmarked GitLab fork on %s and follows its glab default when set",
+    (host) =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const cwd = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-repository-identity-gitlab-fork-test-",
+        });
 
-      yield* git(cwd, ["init"]);
-      yield* git(cwd, ["remote", "add", "origin", "git@gitlab.com:julius/t3code.git"]);
-      yield* git(cwd, ["remote", "add", "upstream", "git@gitlab.com:T3Tools/t3code.git"]);
+        yield* git(cwd, ["init"]);
+        yield* git(cwd, ["remote", "add", "origin", `https://${host}/julius/sub/t3code.git`]);
+        yield* git(cwd, ["remote", "add", "upstream", `https://${host}/T3Tools/sub/t3code.git`]);
 
-      const resolver = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
-      const identity = yield* resolver.resolve(cwd);
-
-      expect(identity?.locator.remoteName).toBe("upstream");
-    }).pipe(Effect.provide(RepositoryIdentityResolver.layer)),
+        const resolver = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
+        expect((yield* resolver.resolve(cwd))?.canonicalKey).toBe(`${host}/julius/sub/t3code`);
+        yield* git(cwd, ["config", "remote.upstream.glab-resolved-head", "head"]);
+        expect((yield* resolver.resolve(cwd))?.locator.remoteName).toBe("origin");
+        yield* git(cwd, ["config", "remote.upstream.glab-resolved", "base"]);
+        expect((yield* resolver.resolve(cwd))?.locator.remoteName).toBe("upstream");
+        yield* git(cwd, ["config", "--unset", "remote.upstream.glab-resolved"]);
+        yield* git(cwd, ["config", "remote.origin.glab-resolved-base", "base:T3Tools/sub/t3code"]);
+        const marked = yield* resolver.resolve(cwd);
+        expect(marked?.locator.remoteName).toBe("upstream");
+        expect(marked?.canonicalKey).toBe(`${host}/t3tools/sub/t3code`);
+      }).pipe(Effect.provide(RepositoryIdentityResolver.layer)),
   );
 
   it.effect("reports a fork's own remote as origin next to a marked upstream identity", () =>
