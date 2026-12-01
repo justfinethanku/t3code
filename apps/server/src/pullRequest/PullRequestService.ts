@@ -965,7 +965,7 @@ export const make = Effect.gen(function* () {
         Effect.forEach(
           projects,
           // A shell's identity can trail a remote change, so ask the resolver, which caches.
-          // A failed lookup resolves to null, so keep the shell's identity then.
+          // Null can mean git failed, so keep the shell's identity then.
           (project) =>
             repositoryIdentities.resolve(project.workspaceRoot).pipe(
               Effect.map((identity) => ({
