@@ -242,6 +242,9 @@ export const make = Effect.gen(function* () {
     },
     listChangeRequests: Effect.fn("GitLabSourceControlProvider.listChangeRequests")(
       function (input) {
+        // This lookup uses the checkout's base project. The cleanup fallback needs evidence
+        // from the named head repository, where the same branch can have a different MR.
+        if (input.repository !== undefined) return Effect.succeed([]);
         const source = SourceControlProvider.sourceControlRefFromInput(input);
         return gitlab
           .listMergeRequests({

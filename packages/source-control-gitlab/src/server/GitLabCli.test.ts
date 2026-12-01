@@ -61,13 +61,17 @@ layer("GitLabCli.layer", (it) => {
       const fileSystem = yield* FileSystem.FileSystem;
       const bodyFile = yield* fileSystem.makeTempFileScoped({ prefix: "t3-gitlab-mr-body-" });
       const glab = yield* GitLabCli.GitLabCli;
+      const fork = "user/sub/project";
+      const parent = "team/sub/project";
       readGitConfig.mockReturnValue(
         [
-          `remote.origin.url https://${test.host}/user/sub/project.git`,
-          `remote.upstream.url https://${test.host}/team/sub/project.git`,
+          `remote.origin.url https://${test.host}/${fork}.git`,
+          `remote.upstream.url https://${test.host}/${parent}.git`,
           test.mark,
         ].join("\n"),
       );
+      expect(yield* glab.createsInRepository("/repo", fork)).toBe(test.pinsOrigin);
+      expect(yield* glab.createsInRepository("/repo", parent)).toBe(!test.pinsOrigin);
       mockedRun
         .mockReturnValueOnce(Effect.succeed(processOutput("[]")))
         .mockReturnValueOnce(Effect.succeed(processOutput('{"default_branch":"main"}')))
@@ -91,10 +95,17 @@ layer("GitLabCli.layer", (it) => {
         ["api", "--method"],
       ]);
       expect(calls[2]?.args).toContain("projects/:fullpath/merge_requests");
-      for (const { env } of calls) {
-        expect(Object.values(env ?? {}).includes("remote.origin.glab-resolved")).toBe(
-          test.pinsOrigin,
+      for (const { env = {} } of calls) {
+        const key = Object.keys(env).find(
+          (name) =>
+            name.startsWith("GIT_CONFIG_KEY_") && env[name] === "remote.origin.glab-resolved",
         );
+        if (test.pinsOrigin) {
+          assert.ok(key);
+          expect(env[key.replace("_KEY_", "_VALUE_")]).toBe("base");
+        } else {
+          expect(key).toBeUndefined();
+        }
       }
     }).pipe(Effect.scoped),
   );

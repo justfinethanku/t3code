@@ -532,6 +532,11 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
         const marked = yield* resolver.resolve(cwd);
         expect(marked?.locator.remoteName).toBe("upstream");
         expect(marked?.canonicalKey).toBe(`${host}/t3tools/sub/t3code`);
+
+        yield* git(cwd, ["remote", "remove", "upstream"]);
+        const markedWithoutRemote = yield* resolver.resolve(cwd);
+        expect(markedWithoutRemote?.locator.remoteUrl).toBe(`https://${host}/T3Tools/sub/t3code`);
+        expect(markedWithoutRemote?.canonicalKey).toBe(`${host}/t3tools/sub/t3code`);
       }).pipe(Effect.provide(RepositoryIdentityResolver.layer)),
   );
 
