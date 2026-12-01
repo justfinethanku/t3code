@@ -7,8 +7,9 @@ execution model.
 ## Identity is independent of the route
 
 - An environment keeps its ID across restarts and endpoint changes. Repository identity can
-  correlate clones across environments (preferring `upstream` for PR features, grouping forks by
-  `origin`), but work never silently crosses environments.
+  correlate clones across environments (PR features read the `gh repo set-default` remote, else
+  prefer `origin` over `upstream`, except where `glab` would pick a GitLab parent; grouping keys
+  forks by `origin`), but work never silently crosses environments.
 - [Environment ID initialization](../../apps/server/src/environment/ServerEnvironment.ts) publishes
   atomically and retains repair state so concurrent initializers choose the same winner; do not
   sweep that recovery state as temp cleanup.
