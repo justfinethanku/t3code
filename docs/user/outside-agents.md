@@ -182,6 +182,22 @@ reported by `orchestrator_capabilities`. `true` and `false` set on/off options.
 2 when the agent waits for an answer you give in the app. Add `--json` for a
 result that always includes the thread id.
 
+If a thread recorded something it shouldn't have, such as a password, replace
+it in place instead of deleting the thread. Pipe the text on stdin, so it never
+appears in your shell history:
+
+```sh
+printf %s "$LEAKED" | t3 thread redact "$id"
+```
+
+Every stored copy in that thread becomes `[redacted]` (or `--replacement`).
+The thread keeps its id, timestamps, and everything else. The thread must be
+idle. The command then checks the database file itself and exits 1 if copies
+remain, either in another thread that quoted the text or in space the database
+freed earlier. Redact those threads too. Add `--compact-on-restart` to clear
+the freed space the next time T3 Code stops. An open app window that already
+loaded the thread can keep showing the old text until it reloads.
+
 ## Remove an agent
 
 Approved agents appear under **Settings → Sharing & access** like other clients.

@@ -25,6 +25,7 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Schema from "effect/Schema";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
 
+import * as ThreadRedaction from "../../../orchestration-v2/ThreadRedaction.ts";
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
 import * as ScheduledTaskService from "../../../scheduledTasks/ScheduledTaskService.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
@@ -254,6 +255,35 @@ const SubmitOutputTool = Tool.make("t3_submit_output", {
   .annotate(Tool.Destructive, false)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
+const ThreadRedactTool = Tool.make("t3_thread_redact", {
+  description: "Replace a span in every stored record of an idle thread. Backs `t3 thread redact`.",
+  // No checks on `span`: a schema refusal would echo it.
+  parameters: Schema.Struct({
+    threadId: ThreadId,
+    span: Schema.String,
+    replacement: Schema.optional(Schema.String),
+  }),
+  success: Schema.Struct({
+    copies: NonNegativeInt,
+    tables: Schema.Array(
+      Schema.Struct({ table: Schema.String, rows: NonNegativeInt, copies: NonNegativeInt }),
+    ),
+    searchIndexRewritten: Schema.Boolean,
+    walTruncated: Schema.Boolean,
+  }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+    ThreadRedaction.ThreadRedaction,
+  ],
+})
+  .annotate(Tool.Title, "Redact a thread")
+  .annotate(Tool.Destructive, true)
+  // A call from a thread would record the span in that thread; agents run `t3 thread redact`.
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromThreads);
+
 export const ThreadToolkit = Toolkit.make(
   ScheduledTaskRunTool,
   ThreadSearchTool,
@@ -263,4 +293,5 @@ export const ThreadToolkit = Toolkit.make(
   PendingRequestTool,
   QueueTool,
   SubmitOutputTool,
+  ThreadRedactTool,
 );
