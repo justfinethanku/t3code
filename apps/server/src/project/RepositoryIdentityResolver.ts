@@ -1,6 +1,7 @@
 import type { RepositoryIdentity, SourceControlProviderError } from "@t3tools/contracts";
 import { parseGitRemoteHost } from "@t3tools/source-control-core/shared/definition";
 import { repositoryPathFromRemoteUrl } from "@t3tools/source-control-core/server/SourceControlProvider";
+import { gitLabBaseMark } from "@t3tools/source-control-gitlab/shared/baseRemote";
 import { canonicalRepositoryPath, normalizeGitRemoteUrl } from "@t3tools/shared/git";
 import { isSshRemoteUrl } from "@t3tools/shared/sourceControl";
 import * as Cache from "effect/Cache";
@@ -95,13 +96,7 @@ function parseRemoteFetchUrls(
   return remotes;
 }
 
-// `gh repo set-default` marks one remote with `base`, or with OWNER/REPO when it picked a
-// parent repository. gh reads PRs from that repository, so the identity follows the mark when
-// a remote fetches it. The locator must name a real remote: review checkouts fetch through it.
-const pickMarkedRemote = Effect.fn("RepositoryIdentityResolver.pickMarkedRemote")(function* (
-  remotes: ReadonlyMap<string, string>,
-  resolved: string,
-) {
+const markedGitHubRemote = (remotes: ReadonlyMap<string, string>, resolved: string) => {
   const marks = resolved.split("\n").flatMap((line) => {
     const match = /^remote\.(.+)\.gh-resolved\s+(\S+)$/u.exec(line.trim());
     const remoteUrl = match?.[1] === undefined ? undefined : remotes.get(match[1]);
@@ -111,36 +106,69 @@ const pickMarkedRemote = Effect.fn("RepositoryIdentityResolver.pickMarkedRemote"
   });
   // gh's choice is ambiguous with several marks; GitHubSourceControlProvider ignores them too.
   const [mark, ...others] = marks;
-  if (!mark || others.length > 0) return null;
-  if (mark.value === "base") return { remoteName: mark.remoteName, remoteUrl: mark.remoteUrl };
-  // Compare the hosts SSH aliases point at, with HTTP ports kept: one hostname can serve
-  // separate forges on two ports.
-  const hostOf = (url: string) =>
-    sshResolvedRemoteUrl(url).pipe(Effect.map((target) => parseGitRemoteHost(target)?.host));
-  const host = yield* hostOf(mark.remoteUrl);
-  const markedPath = mark.value.toLowerCase();
-  for (const [remoteName, remoteUrl] of remotes) {
-    if (normalizeGitRemoteUrl(remoteUrl).split("/").slice(1).join("/") !== markedPath) continue;
-    if ((yield* hostOf(remoteUrl)) === host) return { remoteName, remoteUrl };
-  }
-  return null;
-});
+  return mark && others.length === 0
+    ? { ...mark, repository: mark.value === "base" ? null : mark.value }
+    : null;
+};
+
+const findMarkedRepository = Effect.fn("RepositoryIdentityResolver.findMarkedRepository")(
+  function* (remotes: ReadonlyMap<string, string>, markedUrl: string, repository: string) {
+    // Compare the hosts SSH aliases point at, with HTTP ports kept: one hostname can serve
+    // separate forges on two ports.
+    const hostOf = (url: string) =>
+      sshResolvedRemoteUrl(url).pipe(Effect.map((target) => parseGitRemoteHost(target)?.host));
+    const host = yield* hostOf(markedUrl);
+    const markedPath = canonicalRepositoryPath(repository);
+    for (const [remoteName, remoteUrl] of remotes) {
+      if (normalizeGitRemoteUrl(remoteUrl).split("/").slice(1).join("/") !== markedPath) continue;
+      if ((yield* hostOf(remoteUrl)) === host) return { remoteName, remoteUrl };
+    }
+    return null;
+  },
+);
 
 const pickPrimaryRemote = Effect.fn("RepositoryIdentityResolver.pickPrimaryRemote")(function* (
   remotes: ReadonlyMap<string, string>,
   resolved: string,
 ) {
-  const marked = yield* pickMarkedRemote(remotes, resolved);
-  if (marked) return marked;
+  const github = markedGitHubRemote(remotes, resolved);
+  if (github) {
+    if (github.repository === null) return github;
+    const marked = yield* findMarkedRepository(remotes, github.remoteUrl, github.repository);
+    if (marked) return marked;
+  }
 
-  // An unmarked fork stays on origin. GitLab is the exception: `glab` opens merge requests in
-  // upstream, so they are read there too.
-  const upstreamUrl = remotes.get("upstream") ?? "";
-  const preferred =
-    sourceControlDefinitions.recognizeRemote(upstreamUrl)?.kind === "gitlab"
-      ? ["upstream"]
-      : ["origin", "upstream"];
-  for (const preferredRemoteName of preferred) {
+  const originUrl = remotes.get("origin");
+  const originKind = originUrl && sourceControlDefinitions.recognizeRemote(originUrl)?.kind;
+  if (originUrl && originKind && originKind !== "gitlab" && originKind !== "unknown") {
+    return { remoteName: "origin", remoteUrl: originUrl };
+  }
+
+  const gitLabRemotes = [...remotes].filter(([, url]) => {
+    const kind = sourceControlDefinitions.recognizeRemote(url)?.kind;
+    return kind === "gitlab" || kind === "unknown";
+  });
+  const gitlab = gitLabBaseMark(
+    resolved,
+    gitLabRemotes.map(([name]) => name),
+  );
+  if (gitlab) {
+    const remoteUrl = remotes.get(gitlab.remoteName)!;
+    if (gitlab.repository === null) return { remoteName: gitlab.remoteName, remoteUrl };
+    const marked = yield* findMarkedRepository(remotes, remoteUrl, gitlab.repository);
+    if (marked) return marked;
+    const host = parseGitRemoteHost(yield* sshResolvedRemoteUrl(remoteUrl))?.host;
+    if (host) {
+      // glab can name a project with no matching fetch remote. Review checkouts verify the URL.
+      const scheme = /^http:\/\//iu.test(remoteUrl) ? "http" : "https";
+      return {
+        remoteName: gitlab.remoteName,
+        remoteUrl: `${scheme}://${host}/${gitlab.repository}`,
+      };
+    }
+  }
+
+  for (const preferredRemoteName of ["origin", "upstream"]) {
     const remoteUrl = remotes.get(preferredRemoteName);
     if (remoteUrl) {
       return { remoteName: preferredRemoteName, remoteUrl };
@@ -392,7 +420,7 @@ const resolveRepositoryIdentityFromCacheKey = Effect.fn(
   const [remoteResult, configResult] = yield* Effect.all(
     [
       runGit(["remote", "-v"]),
-      runGit(["config", "--get-regexp", "^remote\\..*\\.(url|gh-resolved)$"]),
+      runGit(["config", "--get-regexp", "^remote\\..*\\.(url|gh-resolved|glab-resolved(-base)?)$"]),
     ],
     { concurrency: "unbounded" },
   );
@@ -464,7 +492,7 @@ export const make = Effect.fn("RepositoryIdentityResolver.make")(function* (
     { capacity: cacheCapacity, timeToLive },
   );
 
-  // `git remote` and `gh repo set-default` replace the config file, which changes this stamp.
+  // Git and the forge CLIs replace the config file when they set remotes or defaults.
   // One stat per resolve is far cheaper than asking git.
   const readConfigStamp = (configPath: string) =>
     fileSystem.stat(configPath).pipe(

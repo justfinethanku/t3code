@@ -221,7 +221,10 @@ the thread, including the checks it ran.
 In a GitHub fork with both `origin` and `upstream` remotes, T3 Code lists pull requests and issues
 from `origin` and opens new pull requests there. To work with the parent repository instead, run
 `gh repo set-default OWNER/REPO` in the checkout, naming the parent. A default already set this way
-stays in effect. A GitLab fork keeps using `upstream`.
+stays in effect. For a GitLab fork, T3 Code also lists and creates merge requests on `origin`
+by default. A base project saved by `glab` still applies. To select the parent explicitly, run
+`git config remote.upstream.glab-resolved base` in the checkout. The `origin` default needs Git 2.31
+or newer; with an older Git, `glab` chooses the project itself.
 
 An existing fork PR can appear beside the branch even if you pushed without setting an upstream.
 If its badge is missing because several remotes hold that branch, set the branch's upstream to
