@@ -17,7 +17,9 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 
+import { AuthSessionRepository } from "../persistence/AuthSessions.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import { pruneExpiredBearerSessions } from "./bearerSessionCleanup.ts";
 import * as SessionStore from "./SessionStore.ts";
 import * as ServerSecretStore from "./ServerSecretStore.ts";
 import { base64UrlDecodeUtf8, base64UrlEncode } from "./utils.ts";
@@ -291,6 +293,46 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("SessionStore.lay
 
       expect(moved).toBe(original);
       expect(other).not.toBe(original);
+    }),
+  );
+
+  it.effect("prunes old bearer sessions twice and preserves active authentication", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-bearer-cleanup-" });
+      const sessionLayer = yield* makeDiskSessionStoreLayer(baseDir);
+      yield* Effect.gen(function* () {
+        const sessions = yield* SessionStore.SessionStore;
+        const repository = yield* AuthSessionRepository;
+        const issueBearer = (ttl: Duration.Duration) =>
+          sessions.issue({ method: "bearer-access-token", ttl });
+
+        const expired = yield* issueBearer(Duration.seconds(30));
+        const revokedExpired = yield* issueBearer(Duration.seconds(30));
+        const recentlyExpired = yield* issueBearer(Duration.hours(23));
+        const active = yield* issueBearer(Duration.days(2));
+        const revokedUnexpired = yield* issueBearer(Duration.days(2));
+        const dpop = yield* sessions.issue(relaySessionInput);
+        yield* sessions.revoke(revokedExpired.sessionId);
+        yield* sessions.revoke(revokedUnexpired.sessionId);
+        yield* TestClock.adjust(Duration.sum(Duration.days(1), Duration.seconds(30)));
+
+        const exists = (session: SessionStore.IssuedSession) =>
+          repository.getById({ sessionId: session.sessionId }).pipe(Effect.map(Option.isSome));
+        expect(yield* exists(expired)).toBe(true);
+        expect(yield* exists(revokedExpired)).toBe(true);
+        expect((yield* sessions.verify(active.token)).sessionId).toBe(active.sessionId);
+
+        for (let pass = 0; pass < 2; pass++) {
+          yield* pruneExpiredBearerSessions();
+          expect(yield* exists(expired)).toBe(false);
+          expect(yield* exists(revokedExpired)).toBe(false);
+          expect(yield* exists(recentlyExpired)).toBe(true);
+          expect(yield* exists(revokedUnexpired)).toBe(true);
+          expect(yield* exists(dpop)).toBe(true);
+          expect((yield* sessions.verify(active.token)).sessionId).toBe(active.sessionId);
+        }
+      }).pipe(Effect.provide(Layer.merge(sessionLayer, TestClock.layer())), Effect.scoped);
     }),
   );
 

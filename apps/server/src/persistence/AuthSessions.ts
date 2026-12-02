@@ -1,5 +1,6 @@
 import * as Context from "effect/Context";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -19,6 +20,7 @@ import {
   PersistenceDecodeError,
   type PersistenceErrorCorrelation,
   PersistenceSqlError,
+  toPersistenceSqlError,
 } from "./Errors.ts";
 
 export const AuthSessionClientMetadataRecord = Schema.Struct({
@@ -126,6 +128,9 @@ export class AuthSessionRepository extends Context.Service<
     readonly listActive: (
       input: ListActiveAuthSessionsInput,
     ) => Effect.Effect<ReadonlyArray<AuthSessionRecord>, AuthSessionRepositoryError>;
+    readonly pruneExpiredBearerSessions: (
+      cutoff: DateTime.Utc,
+    ) => Effect.Effect<void, PersistenceSqlError>;
     readonly revoke: (
       input: RevokeAuthSessionInput,
     ) => Effect.Effect<boolean, AuthSessionRepositoryError>;
@@ -513,6 +518,20 @@ export const make = Effect.gen(function* () {
       ),
     );
 
+  const pruneExpiredBearerSessions = Effect.fn("AuthSessionRepository.pruneExpiredBearerSessions")(
+    (cutoff: DateTime.Utc) =>
+      sql`
+        DELETE FROM auth_sessions
+        WHERE method = 'bearer-access-token'
+          AND expires_at <= ${DateTime.formatIso(cutoff)}
+      `.pipe(
+        Effect.asVoid,
+        Effect.mapError(
+          toPersistenceSqlError("AuthSessionRepository.pruneExpiredBearerSessions:query"),
+        ),
+      ),
+  );
+
   const revoke: AuthSessionRepository["Service"]["revoke"] = (input) =>
     revokeSessionRows(input).pipe(
       Effect.mapError(
@@ -592,6 +611,7 @@ export const make = Effect.gen(function* () {
     createIfAbsent,
     getById,
     listActive,
+    pruneExpiredBearerSessions,
     revoke,
     extend,
     revokeAllExcept,
