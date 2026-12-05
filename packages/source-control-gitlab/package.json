@@ -7,6 +7,10 @@
       "types": "./src/shared/definition.ts",
       "import": "./src/shared/definition.ts"
     },
+    "./shared/baseRemote": {
+      "types": "./src/shared/gitLabBaseRemote.ts",
+      "import": "./src/shared/gitLabBaseRemote.ts"
+    },
     "./server/driver": {
       "types": "./src/server/driver.ts",
       "import": "./src/server/driver.ts"

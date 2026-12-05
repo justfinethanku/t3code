@@ -19,6 +19,9 @@ execution model.
 - Pull request routing trust covers the saved route set: adding or changing a route revokes trust;
   reordering does not.
 
+GitLab merge request lookup and creation follow the same base project. A checkout's saved
+`glab` default takes precedence over its fork remote.
+
 ## Peer links
 
 A [peer link](../../apps/server/src/peer/PeerLinks.ts) lets one environment's agents work in another
