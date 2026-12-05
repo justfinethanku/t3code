@@ -3,6 +3,7 @@ import type {
   ServerSettings,
   ServerSettingsError,
   ServerSettingsPatch,
+  SourceControlProviderInfo,
   VcsError,
   VcsListRemotesResult,
   VcsProcessExitFailureKind,
@@ -80,6 +81,7 @@ export class SourceControlHost extends Context.Service<
         patch: ServerSettingsPatch,
       ) => Effect.Effect<ServerSettings, ServerSettingsError>;
     };
+    readonly recognizeRemote: (url: string) => SourceControlProviderInfo | null;
     readonly process: {
       readonly run: (
         input: SourceControlProcessInput,

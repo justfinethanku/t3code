@@ -2,7 +2,12 @@ import type { RepositoryIdentity, SourceControlProviderError } from "@t3tools/co
 import { parseGitRemoteHost } from "@t3tools/source-control-core/shared/definition";
 import { repositoryPathFromRemoteUrl } from "@t3tools/source-control-core/server/SourceControlProvider";
 import { withoutRemoteUrlCredentials } from "@t3tools/shared/cloneUrl";
-import { canonicalRepositoryPath, normalizeGitRemoteUrl } from "@t3tools/shared/git";
+import { gitLabBaseMark } from "@t3tools/source-control-gitlab/shared/baseRemote";
+import {
+  canonicalRepositoryPath,
+  normalizeGitRemoteUrl,
+  parseGitRemoteConfigUrls,
+} from "@t3tools/shared/git";
 import { isSshRemoteUrl } from "@t3tools/shared/sourceControl";
 import * as Cache from "effect/Cache";
 import * as Context from "effect/Context";
@@ -65,16 +70,6 @@ const isRecognizedRemote = (url: string) =>
 
 // `git remote -v` applies url.*.insteadOf, which can point a GitHub remote at a proxy or mirror.
 // A recognized configured URL wins unless it is a shorthand like `github:` rewritten to a forge.
-function parseConfiguredRemoteUrls(config: string): Map<string, string> {
-  const urls = new Map<string, string>();
-  for (const line of config.split("\n")) {
-    const match = /^remote\.([^ ]+)\.url (.+)$/u.exec(line);
-    // Git fetches from the first of several configured URLs.
-    if (match?.[1] && match[2] && !urls.has(match[1])) urls.set(match[1], match[2]);
-  }
-  return urls;
-}
-
 function parseRemoteFetchUrls(
   stdout: string,
   configuredUrls: ReadonlyMap<string, string>,
@@ -140,9 +135,13 @@ function pickMarkedRemote(
 function pickPrimaryRemote(
   remotes: ReadonlyMap<string, string>,
   resolved: string,
-): { readonly remoteName: string; readonly remoteUrl: string } | null {
+): {
+  readonly remoteName: string;
+  readonly remoteUrl: string;
+  readonly fromGitHubDefault?: true;
+} | null {
   const marked = pickMarkedRemote(remotes, resolved);
-  if (marked) return marked;
+  if (marked) return { ...marked, fromGitHubDefault: true };
 
   for (const preferredRemoteName of ["upstream", "origin"] as const) {
     const remoteUrl = remotes.get(preferredRemoteName);
@@ -155,6 +154,45 @@ function pickPrimaryRemote(
     [...remotes.entries()].toSorted(([left], [right]) => left.localeCompare(right))[0] ?? [];
   return remoteName && remoteUrl ? { remoteName, remoteUrl } : null;
 }
+
+const pickGitLabRemote = Effect.fn("RepositoryIdentityResolver.pickGitLabRemote")(function* (
+  remotes: ReadonlyMap<string, string>,
+  resolved: string,
+) {
+  const candidates = [...remotes].filter(([, url]) => {
+    const kind = sourceControlDefinitions.recognizeRemote(url)?.kind;
+    return kind === "gitlab" || kind === "unknown";
+  });
+  const mark = gitLabBaseMark(
+    resolved,
+    candidates.map(([name]) => name),
+  );
+  if (mark) {
+    const remoteUrl = remotes.get(mark.remoteName);
+    if (remoteUrl === undefined) return null;
+    if (mark.repository === null) return { remoteName: mark.remoteName, remoteUrl };
+    const host = parseGitRemoteHost(yield* sshResolvedRemoteUrl(remoteUrl))?.host;
+    if (host) {
+      const path = canonicalRepositoryPath(mark.repository);
+      for (const [name, url] of candidates) {
+        if (normalizeGitRemoteUrl(url).split("/").slice(1).join("/") !== path) continue;
+        if (parseGitRemoteHost(yield* sshResolvedRemoteUrl(url))?.host === host) {
+          return { remoteName: name, remoteUrl: url };
+        }
+      }
+      const scheme = /^http:\/\//iu.test(remoteUrl) ? "http" : "https";
+      return { remoteName: mark.remoteName, remoteUrl: `${scheme}://${host}/${mark.repository}` };
+    }
+  }
+
+  const origin = candidates.find(([name]) => name === "origin");
+  if (!origin) return null;
+  const upstream = remotes.get("upstream");
+  if (!upstream || candidates.some(([name]) => name === "upstream")) {
+    return { remoteName: origin[0], remoteUrl: origin[1] };
+  }
+  return null;
+});
 
 function repositoryPathOf(canonicalKey: string, remoteUrl: string): string {
   const canonicalPath = canonicalKey.split("/").slice(1).join("/");
@@ -370,7 +408,7 @@ const resolveRepositoryIdentityFromCacheKey = Effect.fn(
   const [remoteResult, configResult] = yield* Effect.all(
     [
       runGit(["remote", "-v"]),
-      runGit(["config", "--get-regexp", "^remote\\..*\\.(url|gh-resolved)$"]),
+      runGit(["config", "--get-regexp", "^remote\\..*\\.(url|gh-resolved|glab-resolved(-base)?)$"]),
     ],
     { concurrency: "unbounded" },
   );
@@ -383,19 +421,29 @@ const resolveRepositoryIdentityFromCacheKey = Effect.fn(
     configResult._tag === "Some" && configResult.value.code === 0 ? configResult.value.stdout : "";
   const remotes = parseRemoteFetchUrls(
     remoteResult.value.stdout,
-    parseConfiguredRemoteUrls(resolved),
+    parseGitRemoteConfigUrls(resolved),
   );
   const remote = pickPrimaryRemote(remotes, resolved);
   if (!remote) return null;
   const originUrl = remotes.get("origin");
   const keyUrl = yield* sshResolvedRemoteUrl(remote.remoteUrl);
-  const originKeyUrl =
-    originUrl === undefined || originUrl === remote.remoteUrl
+  const kind = sourceControlDefinitions.recognizeRemote(keyUrl)?.kind;
+  const gitLab =
+    !remote.fromGitHubDefault && (kind === "gitlab" || kind === "unknown")
+      ? yield* pickGitLabRemote(remotes, resolved)
+      : null;
+  const selected = gitLab ?? remote;
+  const selectedKeyUrl =
+    selected.remoteUrl === remote.remoteUrl
       ? keyUrl
+      : yield* sshResolvedRemoteUrl(selected.remoteUrl);
+  const originKeyUrl =
+    originUrl === undefined || originUrl === selected.remoteUrl
+      ? selectedKeyUrl
       : yield* sshResolvedRemoteUrl(originUrl);
   return buildRepositoryIdentity({
-    ...remote,
-    keyUrl,
+    ...selected,
+    keyUrl: selectedKeyUrl,
     originUrl,
     originKeyUrl,
     rootPath: cacheKey.rootPath,

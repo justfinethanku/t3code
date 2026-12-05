@@ -256,6 +256,8 @@ export const make = Effect.gen(function* () {
     },
     listChangeRequests: Effect.fn("GitLabSourceControlProvider.listChangeRequests")(
       function (input) {
+        // The checkout's base can have a different MR for the same branch.
+        if (input.repository !== undefined) return Effect.succeed([]);
         const source = SourceControlProvider.sourceControlRefFromInput(input);
         return gitlab
           .listMergeRequests({
@@ -304,6 +306,11 @@ export const make = Effect.gen(function* () {
       );
     }),
     createsDraftChangeRequests: true,
+    createsChangeRequestsIn: Effect.fn("GitLabSourceControlProvider.createsChangeRequestsIn")(
+      function ({ cwd, repository }) {
+        return gitlab.createsInRepository(cwd, repository).pipe(Effect.orElseSucceed(() => true));
+      },
+    ),
     createChangeRequest: Effect.fn("GitLabSourceControlProvider.createChangeRequest")(
       function (input) {
         const source = SourceControlProvider.sourceControlRefFromInput(input);

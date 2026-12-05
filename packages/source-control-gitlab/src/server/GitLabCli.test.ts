@@ -6,15 +6,46 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import { ChildProcessSpawner } from "effect/process";
 
+import { SourceControlProviderKind, VcsProcessTimeoutError } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import {
+  parseGitRemoteHost,
+  unknownRemoteProvider,
+} from "@t3tools/source-control-core/shared/definition";
 import type * as SourceControlHost from "@t3tools/source-control-core/server/SourceControlHost";
 import * as TestSourceControlHost from "@t3tools/source-control-testing/TestSourceControlHost";
 import * as GitLabCli from "./GitLabCli.ts";
 
 const mockedRun = vi.fn<SourceControlHost.SourceControlHost["Service"]["process"]["run"]>();
+const readGitConfig = vi.fn<
+  () => ReturnType<SourceControlHost.SourceControlHost["Service"]["process"]["run"]>
+>(() => Effect.succeed(processOutput("")));
+const resolveConfigPath = vi.fn(() => "");
 const layer = it.layer(
   GitLabCli.layer.pipe(
-    Layer.provide(TestSourceControlHost.layer({ process: { run: mockedRun } })),
+    Layer.provide(
+      TestSourceControlHost.layer({
+        recognizeRemote: (url) => {
+          const remote = parseGitRemoteHost(url);
+          if (remote === null) return null;
+          return remote.hostname === "github.com"
+            ? {
+                kind: SourceControlProviderKind.make("github"),
+                name: "GitHub",
+                baseUrl: "https://github.com",
+              }
+            : unknownRemoteProvider(remote);
+        },
+        process: {
+          run: (input) =>
+            input.command !== "git"
+              ? mockedRun(input)
+              : input.args[0] === "rev-parse"
+                ? Effect.succeed(processOutput(resolveConfigPath()))
+                : readGitConfig(),
+        },
+      }),
+    ),
     Layer.provideMerge(NodeServices.layer),
   ),
 );
@@ -31,9 +62,101 @@ function processOutput(stdout: string): SourceControlHost.SourceControlProcessOu
 
 afterEach(() => {
   mockedRun.mockReset();
+  readGitConfig.mockReset();
+  resolveConfigPath.mockReset();
 });
 
 layer("GitLabCli.layer", (it) => {
+  it.effect.each([
+    { host: "gitlab.com", mark: "", pinsOrigin: true },
+    { host: "code.example.test", mark: "remote.upstream.glab-resolved head", pinsOrigin: true },
+    { host: "code.example.test", mark: "remote.upstream.glab-resolved base", pinsOrigin: false },
+    { host: "gitlab.com", originHost: "github.com", mark: "", pinsOrigin: false },
+    {
+      host: "gitlab.com",
+      mark: "remote.origin.glab-resolved-base base:team/sub/project",
+      pinsOrigin: false,
+    },
+  ])("uses one checkout target for list, default branch and create ($host, $mark)", (test) =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const bodyFile = yield* fileSystem.makeTempFileScoped({ prefix: "t3-gitlab-mr-body-" });
+      const configFile = yield* fileSystem.makeTempFileScoped({ prefix: "t3-gitlab-config-" });
+      const cwd = `/repo/${test.host}/${test.originHost ?? test.host}/${test.mark}`;
+      resolveConfigPath.mockReturnValue(configFile + "\n");
+      const glab = yield* GitLabCli.GitLabCli;
+      readGitConfig.mockReturnValue(
+        Effect.succeed(
+          processOutput(
+            [
+              `remote.origin.url https://${test.originHost ?? test.host}/user/sub/project.git`,
+              `remote.upstream.url https://${test.host}/team/sub/project.git`,
+              test.mark,
+            ].join("\n"),
+          ),
+        ),
+      );
+      mockedRun
+        .mockReturnValueOnce(Effect.succeed(processOutput("[]")))
+        .mockReturnValueOnce(Effect.succeed(processOutput('{"default_branch":"main"}')))
+        .mockReturnValueOnce(Effect.succeed(processOutput("{}")));
+      const headSelector = "feature/fix";
+      yield* glab.listMergeRequests({ cwd, headSelector, state: "open" });
+      const baseBranch = yield* glab.getDefaultBranch({ cwd });
+      assert.strictEqual(baseBranch, "main");
+      yield* glab.createMergeRequest({
+        cwd,
+        baseBranch: "main",
+        headSelector,
+        title: "Fix remote flow",
+        bodyFile,
+      });
+
+      const calls = mockedRun.mock.calls.map(([input]) => input);
+      expect(calls.map(({ args }) => args.slice(0, 2))).toEqual([
+        ["mr", "list"],
+        ["api", "projects/:fullpath"],
+        ["api", "--method"],
+      ]);
+      expect(calls[2]?.args).toContain("projects/:fullpath/merge_requests");
+      for (const { env } of calls) {
+        expect(Object.values(env ?? {}).includes("remote.origin.glab-resolved")).toBe(
+          test.pinsOrigin,
+        );
+      }
+
+      expect(readGitConfig).toHaveBeenCalledTimes(1);
+      yield* fileSystem.writeFileString(configFile, '[remote "upstream"]\n');
+      mockedRun.mockReturnValueOnce(Effect.succeed(processOutput('{"default_branch":"main"}')));
+      yield* glab.getDefaultBranch({ cwd });
+      expect(readGitConfig).toHaveBeenCalledTimes(2);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("lets glab choose the target when reading Git config times out", () =>
+    Effect.gen(function* () {
+      const cwd = "/repo/git-config-unavailable";
+      readGitConfig.mockReturnValueOnce(
+        Effect.fail(
+          new VcsProcessTimeoutError({
+            operation: "GitLabCli.readCheckoutConfig",
+            command: "git",
+            cwd,
+            timeoutMs: 5_000,
+          }),
+        ),
+      );
+      mockedRun.mockReturnValueOnce(Effect.succeed(processOutput("[]")));
+
+      const glab = yield* GitLabCli.GitLabCli;
+      expect(
+        yield* glab.listMergeRequests({ cwd, headSelector: "feature/fix", state: "open" }),
+      ).toEqual([]);
+      expect(mockedRun).toHaveBeenCalledOnce();
+      expect(mockedRun.mock.calls[0]?.[0].env).not.toHaveProperty("GIT_CONFIG_COUNT");
+    }),
+  );
+
   it.effect("parses merge request view output", () =>
     Effect.gen(function* () {
       mockedRun.mockReturnValueOnce(

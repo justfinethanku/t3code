@@ -8,6 +8,10 @@ import {
   VcsProcessSpawnError,
 } from "@t3tools/contracts";
 import { applyServerSettingsPatch } from "@t3tools/shared/serverSettings";
+import {
+  parseGitRemoteHost,
+  unknownRemoteProvider,
+} from "@t3tools/source-control-core/shared/definition";
 import * as SourceControlHost from "@t3tools/source-control-core/server/SourceControlHost";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -19,6 +23,7 @@ import * as Stream from "effect/Stream";
 
 export interface TestSourceControlHostOptions {
   readonly settings?: ServerSettings;
+  readonly recognizeRemote?: SourceControlHost.SourceControlHost["Service"]["recognizeRemote"];
   readonly process?: Partial<SourceControlHost.SourceControlHost["Service"]["process"]>;
   readonly git?: Partial<SourceControlHost.SourceControlHost["Service"]["git"]>;
 }
@@ -59,6 +64,12 @@ export const layer = (
         Ref.updateAndGet(settings, (current) => applyServerSettingsPatch(current, patch));
       const host = SourceControlHost.SourceControlHost.of({
         settings: { get: Ref.get(settings), getWithSecrets: () => Ref.get(settings), update },
+        recognizeRemote:
+          options.recognizeRemote ??
+          ((url) => {
+            const remote = parseGitRemoteHost(url);
+            return remote === null ? null : unknownRemoteProvider(remote);
+          }),
         process: {
           run:
             options.process?.run ??

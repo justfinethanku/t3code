@@ -60,6 +60,12 @@ Turn on **Settings → Source control & issues → Review guides** to add a **Gu
 
 Disabled by default. In **Settings → Environments → Pull request sharing** (**Pull request routing** on mobile), opt in trusted environments to **Read PRs** or **Read and act** so review reads/actions can route through another connected environment signed into the same account on the same host (credentials never leave their machines). Enable on both source and target environments; only grant **Read and act** to environments you control.
 
+### GitLab merge request targets
+
+T3 Code lists and creates merge requests on the fork’s `origin` by default. To target the parent,
+run `git config remote.upstream.glab-resolved base` in the checkout. An existing `glab` default
+stays in effect. The `origin` default requires Git 2.31 or later.
+
 ## Linked pull requests and watching
 
 Threads can link multiple PRs (even across repos on the same host). Creating a PR via Git actions, `gh pr create`, `glab mr create`, or an agent's `link_pull_request` links it automatically; manage links from **Linked items** or the command palette.
