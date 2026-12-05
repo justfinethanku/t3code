@@ -6845,6 +6845,100 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       ),
   );
 
+  it.effect(
+    "keeps a process running a background shell through folder changes that take no access away",
+    () =>
+      Effect.gen(function* () {
+        const harness = yield* makeWakeHarnessWithOptions({ freshQueueOnReopen: true });
+        const now = yield* DateTime.now;
+        const workspace = (
+          names: ReadonlyArray<string>,
+          extraRoots: ReadonlyArray<string> = [],
+        ) => ({
+          workspace: {
+            folders: names.map((name) => ({
+              name,
+              path: `/workspace/${name}`,
+              isGitRepository: true,
+            })),
+            extraRoots,
+          },
+        });
+        const start = (
+          ordinal: number,
+          change: Partial<ProviderAdapter.ProviderAdapterV2RuntimePolicy>,
+        ) =>
+          harness.runtime.startTurn(
+            makeClaudeTestTurnInput({
+              threadId: harness.threadId,
+              providerThread: harness.providerThread,
+              now,
+              attemptId: RunAttemptId.make(`attempt-folder-change:${ordinal}`),
+              text: `Request ${ordinal}`,
+              attachments: [],
+              providerTurnOrdinal: ordinal,
+              runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+                ...CLAUDE_TEST_RUNTIME_POLICY,
+                ...change,
+              }),
+            }),
+          );
+        const settle = Effect.gen(function* () {
+          yield* harness.offerAndWait(turnOneResult);
+          yield* Queue.take(harness.terminalReceipts);
+        });
+        yield* start(1, workspace(["api"], ["/outside"]));
+        yield* harness.offerAndWait(wakeTaskStarted);
+        yield* settle;
+        assert.isTrue(yield* harness.hasPendingBackgroundWork);
+
+        for (const [ordinal, change] of [
+          [2, workspace(["api", "cloned"], ["/outside"])],
+          [3, workspace([], ["/outside"])],
+          [4, workspace(["api"], ["/outside", "/added"])],
+        ] as const) {
+          yield* start(ordinal, change);
+          yield* settle;
+        }
+        assert.lengthOf(harness.processQueues, 1);
+        assert.lengthOf(harness.offeredMessages, 4);
+
+        for (const [ordinal, change] of [
+          [5, workspace(["api"])],
+          [6, {}],
+          [7, { ...workspace(["api", "cloned"], ["/outside"]), cwd: "/workspace/moved" }],
+          [8, { ...workspace(["api", "cloned"], ["/outside"]), runtimeMode: "approval-required" }],
+        ] as const) {
+          const refused = yield* start(ordinal, change).pipe(Effect.flip);
+          assert.instanceOf(
+            refused.cause,
+            ClaudeAdapterV2.ClaudeBackgroundWorkBlocksQueryReplacementError,
+          );
+        }
+        assert.lengthOf(harness.processQueues, 1);
+        assert.lengthOf(harness.offeredMessages, 4);
+
+        yield* harness.offerAndWait(wakeNotification);
+        assert.isFalse(yield* harness.hasPendingBackgroundWork);
+        yield* start(9, workspace(["api", "cloned"], ["/outside"]));
+        assert.lengthOf(harness.processQueues, 2);
+        assert.lengthOf(harness.offeredMessages, 5);
+        assert.include(
+          JSON.stringify(harness.getOpenedOptions()?.systemPrompt),
+          "/workspace/cloned",
+        );
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
   // regression: #34549 a model change sent with a steer was shown but never applied to the turn.
   it.effect("applies a model change sent with a steer to the running turn", () =>
     Effect.gen(function* () {
