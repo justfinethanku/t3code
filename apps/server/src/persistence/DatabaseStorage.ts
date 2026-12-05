@@ -224,10 +224,11 @@ const make = Effect.gen(function* () {
     yield* fs.remove(reclaimFiles.failure, { force: true });
     reclaimFailure = undefined;
     yield* publishStatus;
-    const requestedAt = yield* Clock.currentTimeMillis;
     // One step: a request interrupted between them would repair on some unrelated later exit.
     yield* Effect.uninterruptible(
-      fs.writeFileString(reclaimFiles.request, String(requestedAt)).pipe(
+      DatabaseMaintenance.writeReclaimRequest(config.dbPath).pipe(
+        Effect.provideService(FileSystem.FileSystem, fs),
+        Effect.provideService(Path.Path, path),
         // Reply before stopping: the restart closes this connection.
         Effect.andThen(restart.pipe(Effect.delay("500 millis"), Effect.forkDetach)),
       ),

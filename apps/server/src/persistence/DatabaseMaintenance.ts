@@ -1,3 +1,4 @@
+import * as Clock from "effect/Clock";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
@@ -324,6 +325,14 @@ export const layer = Layer.effect(DatabaseMaintenance, make);
 export const reclaimFiles = (path: Path.Path, databasePath: string) => ({
   request: path.join(path.dirname(databasePath), "reclaim-requested"),
   failure: path.join(path.dirname(databasePath), "reclaim-failed"),
+});
+
+export const writeReclaimRequest = Effect.fn("DatabaseMaintenance.writeReclaimRequest")(function* (
+  databasePath: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const { request } = reclaimFiles(yield* Path.Path, databasePath);
+  yield* fs.writeFileString(request, String(yield* Clock.currentTimeMillis));
 });
 
 /** Runs a repair that Settings requested. The server calls this on exit, once its database is closed. */
