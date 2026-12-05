@@ -20,7 +20,9 @@ import {
 
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { parseGitRemoteHost } from "@t3tools/source-control-core/shared/definition";
+import { gitConfigEnv } from "@t3tools/shared/git";
 import * as SourceControlHost from "@t3tools/source-control-core/server/SourceControlHost";
+import { gitLabBaseMark } from "../shared/gitLabBaseRemote.ts";
 import {
   decodeGitLabMergeRequestJson,
   decodeGitLabMergeRequestListJson,
@@ -360,6 +362,11 @@ export class GitLabCli extends Context.Service<
       readonly reference: string;
       readonly force?: boolean;
     }) => Effect.Effect<void, GitLabCliError>;
+
+    readonly createsInRepository: (
+      cwd: string,
+      repository: string | null,
+    ) => Effect.Effect<boolean, GitLabCliError>;
   }
 >()("@t3tools/source-control-gitlab/server/GitLabCli") {}
 
@@ -518,11 +525,16 @@ export const hostOf = (value: string) =>
     .replace(/^[a-z][a-z0-9+.-]*:\/\//, "")
     .replace(/\/.*$/, "");
 
+type CommandInput = Parameters<GitLabCli["Service"]["execute"]>[0] & {
+  readonly checkoutEnv?: NodeJS.ProcessEnv | undefined;
+};
+
 /** @public */
 export const make = Effect.gen(function* () {
   const { process } = yield* SourceControlHost.SourceControlHost;
   const fileSystem = yield* FileSystem.FileSystem;
   const environment = yield* HostProcess.Environment;
+  const platform = yield* HostProcess.Platform;
   const defaultGitLabHost = defaultHost(environment);
   const defaultHostname = defaultGitLabHost.replace(/:\d+$/, "");
 
@@ -548,7 +560,7 @@ export const make = Effect.gen(function* () {
 
   // Untraced: every caller is a named `GitLabCli.*` span already.
   const run = Effect.fnUntraced(function* (
-    input: Parameters<GitLabCli["Service"]["execute"]>[0],
+    input: CommandInput,
     mapError: (error: VcsError) => GitLabCliError,
   ) {
     const namedHosts = [input.host, input.callerNamedHost].filter((host) => host !== undefined);
@@ -563,6 +575,7 @@ export const make = Effect.gen(function* () {
         args: input.args,
         cwd: input.cwd,
         env: {
+          ...input.checkoutEnv,
           // glab may otherwise prefer a different checkout remote.
           ...(input.host === undefined ? {} : { GITLAB_HOST: input.host }),
           ...(withholdToken ? WITHOUT_ENVIRONMENT_TOKEN : {}),
@@ -576,7 +589,7 @@ export const make = Effect.gen(function* () {
       .pipe(Effect.mapError(mapError));
   });
 
-  const execute: GitLabCli["Service"]["execute"] = (input) =>
+  const execute = (input: CommandInput) =>
     run(input, (error) =>
       GitLabCliCommandError.fromVcsError(
         { operation: "execute", command: "glab", cwd: input.cwd },
@@ -584,11 +597,7 @@ export const make = Effect.gen(function* () {
       ),
     );
 
-  const executeMergeRequest = (input: {
-    readonly cwd: string;
-    readonly reference: string;
-    readonly args: ReadonlyArray<string>;
-  }) => {
+  const executeMergeRequest = (input: CommandInput & { readonly reference: string }) => {
     // glab takes the host from a merge request URL, not from the checkout.
     const callerNamedHost = /^https?:\/\//i.test(input.reference)
       ? hostOf(input.reference)
@@ -606,11 +615,55 @@ export const make = Effect.gen(function* () {
     );
   };
 
+  const readCheckout = Effect.fn("GitLabCli.readCheckout")(function* (cwd: string) {
+    const result = yield* process
+      .run({
+        operation: "GitLabCli.readCheckout",
+        command: "git",
+        args: ["config", "--get-regexp", "^remote\\..*\\.(url|glab-resolved(-base)?)$"],
+        cwd,
+        allowNonZeroExit: true,
+        timeoutMs: 5_000,
+      })
+      .pipe(
+        Effect.mapError(
+          (error) =>
+            new GitLabCliCommandError({ operation: "execute", command: "glab", cwd, cause: error }),
+        ),
+      );
+    if (result.stdoutTruncated || (result.exitCode !== 0 && result.exitCode !== 1)) {
+      return yield* new GitLabCliCommandError({
+        operation: "execute",
+        command: "glab",
+        cwd,
+        cause: "Could not read the checkout's remote configuration.",
+      });
+    }
+    const remotes = new Map<string, string>();
+    for (const line of result.stdout.split(/\r?\n/u)) {
+      const match = /^remote\.(.+)\.url (.+)$/u.exec(line);
+      if (match?.[1] && match[2] && !remotes.has(match[1])) remotes.set(match[1], match[2]);
+    }
+    return { remotes, mark: gitLabBaseMark(result.stdout, remotes.keys()) };
+  });
+
+  const checkoutEnvironment = (cwd: string) =>
+    readCheckout(cwd).pipe(
+      Effect.map(({ remotes, mark }) =>
+        remotes.has("origin") && mark === null
+          ? // Both glab's MR commands and api's :fullpath use this mark. The legacy key is read by
+            // older glab versions too. Setting it for this process leaves the checkout config alone.
+            gitConfigEnv(environment, "remote.origin.glab-resolved", "base", platform)
+          : undefined,
+      ),
+    );
+
   // glab's MR JSON names a fork's source project only by `source_project_id`.
   const resolveSourceProjectPaths = Effect.fn("GitLabCli.resolveSourceProjectPaths")(function* (
     cwd: string,
     records: ReadonlyArray<NormalizedGitLabMergeRequestRecord>,
     paths: Map<number, string | null>,
+    checkoutEnv?: NodeJS.ProcessEnv,
   ) {
     const ids = new Set<number>();
     for (const record of records) {
@@ -620,7 +673,7 @@ export const make = Effect.gen(function* () {
     yield* Effect.forEach(
       ids,
       (id) =>
-        execute({ cwd, args: ["api", `projects/${id}`] }).pipe(
+        execute({ cwd, args: ["api", `projects/${id}`], checkoutEnv }).pipe(
           Effect.flatMap((result) => decodeGitLabProjectPath(result.stdout.trim())),
           Effect.map((project) => project.path_with_namespace),
           Effect.orElseSucceed(() => null),
@@ -637,7 +690,19 @@ export const make = Effect.gen(function* () {
 
   return GitLabCli.of({
     execute,
+    createsInRepository: Effect.fn("GitLabCli.createsInRepository")(function* (cwd, repository) {
+      const { remotes, mark } = yield* readCheckout(cwd);
+      const target =
+        mark?.repository ??
+        SourceControlProvider.repositoryPathFromRemoteUrl(
+          remotes.get(mark?.remoteName ?? "origin") ?? null,
+        );
+      return (
+        target === null || repository === null || target.toLowerCase() === repository.toLowerCase()
+      );
+    }),
     listMergeRequests: Effect.fn("GitLabCli.listMergeRequests")(function* (input) {
+      const checkoutEnv = yield* checkoutEnvironment(input.cwd);
       const limit = input.limit ?? 20;
       let pageSize = limit;
       let page = 1;
@@ -659,6 +724,7 @@ export const make = Effect.gen(function* () {
             "json",
           ],
           maxOutputBytes: MERGE_REQUEST_LIST_MAX_BYTES,
+          checkoutEnv,
         });
         if (result.stdoutTruncated && pageSize > 1) {
           pageSize = Math.max(1, Math.floor(pageSize / 2));
@@ -679,7 +745,12 @@ export const make = Effect.gen(function* () {
         }
         // Only a fork head can match a fork's merge request, so other lookups skip the API calls.
         const records = sourceProjectPaths
-          ? yield* resolveSourceProjectPaths(input.cwd, decoded.success, sourceProjectPaths)
+          ? yield* resolveSourceProjectPaths(
+              input.cwd,
+              decoded.success,
+              sourceProjectPaths,
+              checkoutEnv,
+            )
           : decoded.success;
         items.push(...records.map(toSummaryWithOptionalUpdatedAt));
         // Count raw entries: the decoder drops invalid ones, which would end paging early.
@@ -694,11 +765,15 @@ export const make = Effect.gen(function* () {
       }
       return items.slice(0, limit);
     }),
-    getMergeRequest: Effect.fn("GitLabCli.getMergeRequest")(function (input) {
-      return executeMergeRequest({
+    getMergeRequest: Effect.fn("GitLabCli.getMergeRequest")(function* (input) {
+      const checkoutEnv = /^https?:\/\//iu.test(input.reference)
+        ? undefined
+        : yield* checkoutEnvironment(input.cwd);
+      return yield* executeMergeRequest({
         cwd: input.cwd,
         reference: input.reference,
         args: ["mr", "view", "--output", "json", "--", input.reference],
+        checkoutEnv,
       }).pipe(
         Effect.map((result) => result.stdout.trim()),
         Effect.flatMap((raw) =>
@@ -716,9 +791,12 @@ export const make = Effect.gen(function* () {
                 );
               }
 
-              return resolveSourceProjectPaths(input.cwd, [decoded.success], new Map()).pipe(
-                Effect.map(([record]) => toSummaryWithOptionalUpdatedAt(record!)),
-              );
+              return resolveSourceProjectPaths(
+                input.cwd,
+                [decoded.success],
+                new Map(),
+                checkoutEnv,
+              ).pipe(Effect.map(([record]) => toSummaryWithOptionalUpdatedAt(record!)));
             }),
           ),
         ),
@@ -844,10 +922,15 @@ export const make = Effect.gen(function* () {
             }),
         ),
       );
+      const checkoutEnv = yield* checkoutEnvironment(input.cwd);
       let project = ":fullpath";
       let targetProjectId: number | undefined;
       if (input.source?.repository || input.source?.owner) {
-        const result = yield* execute({ cwd: input.cwd, args: ["api", "projects/:fullpath"] });
+        const result = yield* execute({
+          cwd: input.cwd,
+          args: ["api", "projects/:fullpath"],
+          checkoutEnv,
+        });
         const targetProject = yield* decodeGitLabMergeRequestProject(result.stdout).pipe(
           Effect.mapError(
             (cause) =>
@@ -884,12 +967,15 @@ export const make = Effect.gen(function* () {
           "description=@-",
         ],
         stdin: description,
+        checkoutEnv,
       });
     }),
-    getDefaultBranch: Effect.fn("GitLabCli.getDefaultBranch")(function (input) {
-      return execute({
+    getDefaultBranch: Effect.fn("GitLabCli.getDefaultBranch")(function* (input) {
+      const checkoutEnv = yield* checkoutEnvironment(input.cwd);
+      return yield* execute({
         cwd: input.cwd,
         args: ["api", "projects/:fullpath"],
+        checkoutEnv,
       }).pipe(
         Effect.map((result) => result.stdout.trim()),
         Effect.flatMap((raw) =>
@@ -908,12 +994,16 @@ export const make = Effect.gen(function* () {
         Effect.map((value) => value.default_branch ?? null),
       );
     }),
-    checkoutMergeRequest: Effect.fn("GitLabCli.checkoutMergeRequest")(function (input) {
-      return executeMergeRequest({
+    checkoutMergeRequest: Effect.fn("GitLabCli.checkoutMergeRequest")(function* (input) {
+      const checkoutEnv = /^https?:\/\//iu.test(input.reference)
+        ? undefined
+        : yield* checkoutEnvironment(input.cwd);
+      yield* executeMergeRequest({
         cwd: input.cwd,
         reference: input.reference,
         args: ["mr", "checkout", "--", input.reference],
-      }).pipe(Effect.asVoid);
+        checkoutEnv,
+      });
     }),
   });
 });

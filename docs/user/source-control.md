@@ -48,6 +48,17 @@ A turn's diff shows only that turn's own edits, commits, and conflict fixes—ex
   - GitHub, GitLab, and Azure DevOps support auto-merge; GitHub also supports approving fork workflows and opening revert PRs.
   - Azure DevOps comments must be edited on the host site; Bitbucket cannot reopen declined PRs.
 
+In a GitHub fork with both `origin` and `upstream` remotes, T3 Code lists pull requests and issues
+from `origin` and opens new pull requests there. To work with the parent repository instead, run
+`gh repo set-default OWNER/REPO` in the checkout, naming the parent. A default already set this way
+stays in effect. For a GitLab fork, T3 Code also lists and creates merge requests on `origin`
+by default. A base project saved by `glab` still applies. To select the parent explicitly, run
+`git config remote.upstream.glab-resolved base` in the checkout. The `origin` default needs Git 2.31
+or newer; with an older Git, `glab` chooses the project itself.
+
+An existing fork PR can appear beside the branch even if you pushed without setting an upstream.
+If its badge is missing because several remotes hold that branch, set the branch's upstream to
+the intended remote with `git branch --set-upstream-to=<remote>/<branch>`.
 ### Review guides (beta)
 
 Turn on **Settings → Source control & issues → Review guides** to add a **Guide** tab to pull requests. Click **Write guide** to have Claude or Codex read the PR in a temporary read-only checkout and produce an ordered tour of the change (highlighting **Look closely** spots and grouping mechanical changes at the end).

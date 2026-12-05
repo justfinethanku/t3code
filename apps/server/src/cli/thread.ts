@@ -16,6 +16,7 @@ import {
   type OrchestratorMcpThreadTimelineItem,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Clock from "effect/Clock";
 import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -35,6 +36,8 @@ import { mcpToolSession, type McpToolSession } from "../mcp/AcpMcpStdioBridge.ts
 import { isNativeMaintenanceCommand } from "../orchestration-v2/CommandPolicy.ts";
 import { expandHomePath } from "../os-jank.ts";
 import * as ProcessRunner from "../processRunner.ts";
+import * as ThreadRedaction from "../orchestration-v2/ThreadRedaction.ts";
+import * as DatabaseMaintenance from "../persistence/DatabaseMaintenance.ts";
 import { readLiveServerRuntimeState } from "../serverRuntimeState.ts";
 import { unsetInheritedRepositoryEnv } from "../vcs/VcsProcess.ts";
 import { projectLocationFlags, resolveCliAuthConfig } from "./config.ts";
@@ -142,6 +145,22 @@ export class ThreadRunEndedError extends Schema.TaggedError<ThreadRunEndedError>
   }
 }
 
+export class ThreadRedactionIncompleteError extends Schema.TaggedError<ThreadRedactionIncompleteError>()(
+  "ThreadRedactionIncompleteError",
+  { fileCopies: Schema.Int, walTruncated: Schema.Boolean, compactionRequested: Schema.Boolean },
+) {
+  override readonly [Runtime.errorReported] = false;
+  override get message(): string {
+    if (this.fileCopies === 0) {
+      return "A reader kept the WAL from being emptied, so it may still hold the old text. Run the command again in a moment.";
+    }
+    const where = `The database file or WAL still holds ${this.fileCopies} copies, in other threads or in page space SQLite left unused.`;
+    return this.compactionRequested
+      ? `${where} T3 Code compacts the database the next time it stops, which removes copies in unused space. Redact any other thread that holds it.`
+      : `${where} Redact any other thread that holds it, and run this again with --compact-on-restart to remove the rest the next time T3 Code stops.`;
+  }
+}
+
 const ThreadCliError = Schema.Union([
   ThreadServerNotRunningError,
   ThreadServerUnreachableError,
@@ -151,6 +170,7 @@ const ThreadCliError = Schema.Union([
   ThreadProjectNotFoundError,
   ThreadNeedsInputError,
   ThreadRunEndedError,
+  ThreadRedactionIncompleteError,
 ]);
 const isThreadCliError = Schema.is(ThreadCliError);
 
@@ -257,7 +277,7 @@ export const withThreadTools = Effect.fn("cli.thread.withThreadTools")(function*
     readonly json: boolean;
     readonly clientLabel?: string;
   },
-  run: (tools: ThreadTools) => Effect.Effect<A, E, R>,
+  run: (tools: ThreadTools, config: { readonly dbPath: string }) => Effect.Effect<A, E, R>,
 ) {
   const logLevel = yield* GlobalFlag.LogLevel;
   const config = yield* resolveCliAuthConfig(flags, logLevel, { quietLogs: flags.json });
@@ -286,7 +306,7 @@ export const withThreadTools = Effect.fn("cli.thread.withThreadTools")(function*
       authorization: `Bearer ${issued.token}`,
       clientName: "t3-thread-cli",
     }).pipe(Effect.mapError((cause) => new ThreadServerUnreachableError({ origin, cause })));
-    return yield* run(makeThreadTools(session, origin));
+    return yield* run(makeThreadTools(session, origin), config);
   }).pipe(
     Effect.scoped,
     Effect.provideService(References.MinimumLogLevel, minimumLogLevel),
@@ -1196,6 +1216,93 @@ const threadShowCommand = Command.make("show", {
   ),
 );
 
+const ThreadRedactResult = Schema.Struct({
+  copies: Schema.Int,
+  tables: Schema.Array(
+    Schema.Struct({ table: Schema.String, rows: Schema.Int, copies: Schema.Int }),
+  ),
+  searchIndexRewritten: Schema.Boolean,
+  walTruncated: Schema.Boolean,
+});
+
+const threadRedactCommand = Command.make("redact", {
+  ...projectLocationFlags,
+  thread: threadArgument,
+  replacement: Flag.String("replacement").pipe(
+    Flag.withDescription("Text that takes the span's place."),
+    Flag.withDefault(ThreadRedaction.DEFAULT_REDACTION_REPLACEMENT),
+  ),
+  compactOnRestart: Flag.Boolean("compact-on-restart").pipe(
+    Flag.withDescription(
+      "If copies remain, compact the database the next time T3 Code stops, as Settings' Reclaim does. Nothing restarts now.",
+    ),
+    Flag.withDefault(false),
+  ),
+  json: jsonFlag,
+}).pipe(
+  Command.withDescription(
+    "Replace a span read from stdin, such as a leaked credential, in every stored record of an idle thread, then check the database file and WAL for copies.",
+  ),
+  Command.withHandler((flags) =>
+    Effect.gen(function* () {
+      const threadId = yield* decodeThreadId(flags.thread);
+      // Never an argument: argv shows in process lists and shell history.
+      const input = yield* Stdio.Stdio.pipe(
+        Effect.flatMap((stdio) => stdio.stdin.pipe(Stream.decodeText(), Stream.mkString)),
+      );
+      const span = input.replace(/\r?\n$/, "");
+      if (span.length === 0) {
+        return yield* new ThreadUsageError({
+          detail:
+            'Pipe the span on stdin, for example: printf %s "$SPAN" | t3 thread redact <thread>',
+        });
+      }
+      yield* withThreadTools(
+        flags,
+        Effect.fn("cli.thread.redact")(function* (tools, config) {
+          const result = yield* tools.call(
+            "t3_thread_redact",
+            { threadId, span, replacement: flags.replacement },
+            ThreadRedactResult,
+          );
+          const fileCopies = yield* ThreadRedaction.countFileCopies(
+            [config.dbPath, `${config.dbPath}-wal`],
+            ThreadRedaction.storedForms(span),
+          );
+          const compactionRequested = fileCopies > 0 && flags.compactOnRestart;
+          if (compactionRequested) {
+            const fs = yield* FileSystem.FileSystem;
+            const { request } = DatabaseMaintenance.reclaimFiles(yield* Path.Path, config.dbPath);
+            yield* fs.writeFileString(request, String(yield* Clock.currentTimeMillis));
+          }
+          if (flags.json) {
+            yield* printJson({ ...result, fileCopies, compactionRequested });
+          } else {
+            yield* Console.log(
+              `Replaced ${result.copies} copies in ${result.tables.reduce((total, entry) => total + entry.rows, 0)} records of ${threadId}.`,
+            );
+            for (const entry of result.tables) {
+              yield* Console.log(`  ${entry.table}: ${entry.rows} records, ${entry.copies} copies`);
+            }
+            if (result.searchIndexRewritten)
+              yield* Console.log("Rewrote the message search index.");
+            if (fileCopies === 0 && result.walTruncated) {
+              yield* Console.log("The database file and WAL hold no copies.");
+            }
+          }
+          if (fileCopies > 0 || !result.walTruncated) {
+            return yield* new ThreadRedactionIncompleteError({
+              fileCopies,
+              walTruncated: result.walTruncated,
+              compactionRequested,
+            });
+          }
+        }),
+      );
+    }).pipe(reportThreadErrors),
+  ),
+);
+
 export const threadCommand = Command.make("thread").pipe(
   Command.withDescription("Start, message, and read threads on the running server."),
   Command.withSubcommands([
@@ -1203,5 +1310,6 @@ export const threadCommand = Command.make("thread").pipe(
     threadStartCommand,
     threadSendCommand,
     threadShowCommand,
+    threadRedactCommand,
   ]),
 );

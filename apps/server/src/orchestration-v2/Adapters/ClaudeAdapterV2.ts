@@ -971,7 +971,7 @@ export class ClaudeBackgroundWorkBlocksQueryReplacementError extends Schema.Tagg
   {},
 ) {
   override get message(): string {
-    return "Claude is still running background agents or commands, and this model or setting change would end them. Wait for them to finish, or press Stop, then send the message again.";
+    return "Claude is still running background agents or commands, and this model, setting, or folder change would end them. Wait for them to finish, or press Stop, then send the message again.";
   }
 }
 
@@ -5994,6 +5994,7 @@ interface ClaudeLiveQueryContext {
   readonly launchArgSettings: ClaudeSdkSettings | undefined;
   readonly query: ClaudeAgentSdkQuerySession;
   readonly queryPolicyKey: string;
+  readonly workspace: ProviderAdapter.ProviderAdapterV2RuntimePolicy["workspace"];
   selection: CompiledClaudeModelSelection;
   // A model change made during a turn; applied when the turn settles, before a wake can start.
   pendingSelection: CompiledClaudeModelSelection | undefined;
@@ -14487,7 +14488,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               ? {}
               : { allowedTools: queryPolicy.allowedTools }),
           });
-          const queryPolicyKey = claudeEffectiveQueryPolicyKey(
+          const requestedPolicyKey = claudeEffectiveQueryPolicyKey(
             queryPolicy,
             mcpOverrides,
             turnInput.runtimePolicy.workspace,
@@ -14518,6 +14519,20 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             }
             return existing;
           }
+          // Repositories under the cwd come and go on disk. Background work outlives such a change
+          // unless the process would keep a folder the thread lost; its list waits for the next one.
+          const keepsOpenedFolders =
+            existing !== null &&
+            existing.nativeThreadId === nativeThreadId &&
+            existing.settingsCwd === turnInput.runtimePolicy.cwd &&
+            existing.queryPolicyKey !== requestedPolicyKey &&
+            existing.queryPolicyKey ===
+              claudeEffectiveQueryPolicyKey(queryPolicy, mcpOverrides, existing.workspace) &&
+            (existing.workspace?.extraRoots ?? []).every((root) =>
+              turnInput.runtimePolicy.workspace?.extraRoots.includes(root),
+            ) &&
+            (yield* liveProcessRunsBackgroundWork(existing));
+          const queryPolicyKey = keepsOpenedFolders ? existing.queryPolicyKey : requestedPolicyKey;
           let replaceStaleProcess = false;
           if (
             !turnInput.resume &&
@@ -14793,7 +14808,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             settingsCwd: turnInput.runtimePolicy.cwd,
             launchArgSettings,
             query: querySession,
-            queryPolicyKey,
+            queryPolicyKey: requestedPolicyKey,
+            workspace: turnInput.runtimePolicy.workspace,
             selection: compiledSelection,
             pendingSelection: undefined,
             program,
