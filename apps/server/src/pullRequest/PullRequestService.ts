@@ -978,12 +978,15 @@ export const make = Effect.gen(function* () {
       Effect.flatMap((projects) =>
         Effect.forEach(
           projects,
+          // A shell's identity can trail a remote change, so ask the resolver, which caches.
+          // Null can mean git failed, so keep the shell's identity then.
           (project) =>
-            project.repositoryIdentity != null
-              ? Effect.succeed(project)
-              : repositoryIdentities
-                  .resolve(project.workspaceRoot)
-                  .pipe(Effect.map((repositoryIdentity) => ({ ...project, repositoryIdentity }))),
+            repositoryIdentities.resolve(project.workspaceRoot).pipe(
+              Effect.map((identity) => ({
+                ...project,
+                repositoryIdentity: identity ?? project.repositoryIdentity,
+              })),
+            ),
           { concurrency: REPOSITORY_CONCURRENCY },
         ),
       ),
