@@ -298,4 +298,46 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
       expect(identity?.name).toBe("t3code");
     }).pipe(Effect.provide(RepositoryIdentityResolver.layer)),
   );
+
+  it.effect.each([
+    { host: "gitlab.com", scheme: "https" },
+    { host: "code.example.test", scheme: "http" },
+  ])(
+    "uses origin for an unmarked GitLab fork on $host and follows its glab default when set",
+    ({ host, scheme }) =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const cwd = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-repository-identity-gitlab-fork-test-",
+        });
+
+        yield* git(cwd, ["init"]);
+        yield* git(cwd, ["remote", "add", "origin", `${scheme}://${host}/julius/sub/t3code.git`]);
+        yield* git(cwd, [
+          "remote",
+          "add",
+          "upstream",
+          `${scheme}://${host}/T3Tools/sub/t3code.git`,
+        ]);
+
+        const resolver = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
+        expect((yield* resolver.resolve(cwd))?.canonicalKey).toBe(`${host}/julius/sub/t3code`);
+        yield* git(cwd, ["config", "remote.upstream.glab-resolved-head", "head"]);
+        expect((yield* resolver.resolve(cwd))?.locator.remoteName).toBe("origin");
+        yield* git(cwd, ["config", "remote.upstream.glab-resolved", "base"]);
+        expect((yield* resolver.resolve(cwd, { refresh: true }))?.locator.remoteName).toBe(
+          "upstream",
+        );
+        yield* git(cwd, ["config", "--unset", "remote.upstream.glab-resolved"]);
+        yield* git(cwd, ["config", "remote.origin.glab-resolved-base", "base:T3Tools/sub/t3code"]);
+        const marked = yield* resolver.resolve(cwd, { refresh: true });
+        expect(marked?.locator.remoteName).toBe("upstream");
+        expect(marked?.canonicalKey).toBe(`${host}/t3tools/sub/t3code`);
+        yield* git(cwd, ["remote", "remove", "upstream"]);
+        const markedWithoutRemote = yield* resolver.resolve(cwd, { refresh: true });
+        expect(markedWithoutRemote?.locator.remoteUrl).toBe(
+          `${scheme}://${host}/T3Tools/sub/t3code`,
+        );
+      }).pipe(Effect.provide(RepositoryIdentityResolver.layer)),
+  );
 });

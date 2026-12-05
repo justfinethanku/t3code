@@ -214,6 +214,8 @@ it.effect.each([
     const host = TestSourceControlHost.layer({
       process: {
         run: (input) => {
+          if (input.command === "git")
+            return Effect.succeed(TestSourceControlHost.processOutput(""));
           requests.push(input.args);
           if (input.args[1] === "projects/:fullpath") {
             return Effect.succeed(processOutput(JSON.stringify({ id: 100, path: "t3code" })));
@@ -260,5 +262,33 @@ it.effect.each([
     });
     assert.strictEqual(requests.length, 2);
     assert.deepStrictEqual(requests[0], ["api", "projects/:fullpath"]);
+  }),
+);
+
+it.effect("keeps a parent's merged MR out of a fork-specific lookup for the same branch", () =>
+  Effect.gen(function* () {
+    const provider = yield* makeProvider({
+      listMergeRequests: () =>
+        Effect.succeed([
+          {
+            number: 7,
+            title: "The parent's own old MR",
+            url: "https://gitlab.com/team/sub/parent/-/merge_requests/7",
+            headRefName: "feature/x",
+            baseRefName: "main",
+            state: "merged",
+            isCrossRepository: false,
+          },
+        ]),
+    });
+    const query = { cwd: "/repo", headSelector: "feature/x", state: "all" } as const;
+    assert.deepStrictEqual(
+      (yield* provider.listChangeRequests(query)).map(({ number }) => number),
+      [7],
+    );
+    assert.deepStrictEqual(
+      yield* provider.listChangeRequests({ ...query, repository: "my/sub/fork" }),
+      [],
+    );
   }),
 );
