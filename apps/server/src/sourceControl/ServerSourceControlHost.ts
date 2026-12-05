@@ -8,6 +8,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
+import { sourceControlDefinitions } from "./sourceControlDefinitions.ts";
 import { resolveSourceControlHostSecrets } from "./sourceControlHostSecrets.ts";
 
 export const layer = Layer.effect(
@@ -35,6 +36,7 @@ export const layer = Layer.effect(
           ),
         update: serverSettings.updateSettings,
       },
+      recognizeRemote: sourceControlDefinitions.recognizeRemote,
       process: { run: process.run },
       git: {
         execute: git.execute,

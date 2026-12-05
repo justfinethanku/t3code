@@ -22,6 +22,7 @@ const makeProvider = (api: OriginCli.OriginCli["Service"]["api"]) =>
         NodeFileSystem.layer,
         Layer.succeed(SourceControlHost.SourceControlHost, {
           settings: unusedService<HostService["settings"]>("host.settings"),
+          recognizeRemote: () => null,
           process: unusedService<HostService["process"]>("host.process"),
           git: unusedService<HostService["git"]>("host.git"),
         }),
