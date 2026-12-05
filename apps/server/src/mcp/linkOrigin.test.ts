@@ -46,6 +46,7 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as McpHttpServer from "./McpHttpServer.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
+import * as ThreadRedaction from "../orchestration-v2/ThreadRedaction.ts";
 import * as ThreadSearch from "../orchestration-v2/ThreadSearch.ts";
 import * as PeerLinkRequests from "../peer/PeerLinkRequests.ts";
 import * as ThreadImportService from "../orchestration-v2/ThreadImportService.ts";
@@ -188,7 +189,12 @@ const layerTools = Layer.mergeAll(
     ),
   ),
   Layer.provide(Layer.mock(PeerLinks.PeerLinks)({})),
-  Layer.provide(Layer.mock(ThreadSearch.ThreadSearch)({})),
+  Layer.provide(
+    Layer.mergeAll(
+      Layer.mock(ThreadSearch.ThreadSearch)({}),
+      Layer.mock(ThreadRedaction.ThreadRedaction)({}),
+    ),
+  ),
   Layer.provide(Layer.mock(RemoteDelegation.RemoteDelegation)({})),
   Layer.provide(
     Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: "/p" }),

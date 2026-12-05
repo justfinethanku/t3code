@@ -20,6 +20,7 @@ import {
 } from "@t3tools/contracts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ThreadViewers from "../../orchestration-v2/ThreadViewers.ts";
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as TestClock from "effect/testing/TestClock";
 import * as Layer from "effect/Layer";
@@ -42,6 +43,7 @@ import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapter
 import * as ThreadLaunchService from "../../orchestration-v2/ThreadLaunchService.ts";
 import * as GitVcsDriver from "../../vcs/GitVcsDriver.ts";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
+import * as ThreadRedaction from "../../orchestration-v2/ThreadRedaction.ts";
 import * as ThreadSearch from "../../orchestration-v2/ThreadSearch.ts";
 import * as PreviewBrowser from "../../preview/PreviewBrowser.ts";
 import * as ProjectService from "../../project/ProjectService.ts";
@@ -74,7 +76,7 @@ import { htmlRenderFromToolItem } from "@t3tools/shared/toolOutput";
 const decodeMcpAttachmentInput = Schema.decodeUnknownEffect(McpAttachmentInput);
 const decodeThreadReadResult = Schema.decodeUnknownEffect(OrchestratorMcpThreadReadResult);
 
-const layerThreadToolkit = McpHttpServer.layerThreadToolkit.pipe(
+const layerThreadToolkitDependencies = McpHttpServer.layerThreadToolkit.pipe(
   Layer.provide(Layer.mock(ThreadSearch.ThreadSearch)({})),
   Layer.provide(Layer.mock(ScheduledTaskService.ScheduledTaskService)({})),
   Layer.provide(Layer.mock(PeerForwarding.PeerForwarding)({})),
@@ -84,6 +86,10 @@ const layerThreadToolkit = McpHttpServer.layerThreadToolkit.pipe(
   Layer.provide(
     Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
   ),
+);
+
+const layerThreadToolkit = layerThreadToolkitDependencies.pipe(
+  Layer.provide(Layer.mock(ThreadRedaction.ThreadRedaction)({})),
 );
 
 const threadId = ThreadId.make("mcp-core-thread");
@@ -463,6 +469,81 @@ const clientScope = (
   issuedAt: 0,
   capabilities: new Set(["orchestration", "worktree", "pull-requests", "issues"]),
 });
+
+it.effect(
+  "hides redaction from threads and refuses callers outside the full-access boundary",
+  () => {
+    const calls: Array<Parameters<ThreadRedaction.ThreadRedaction["Service"]["redact"]>[0]> = [];
+    const redaction = {
+      copies: 1,
+      tables: [{ table: "messages", rows: 1, copies: 1 }],
+      searchIndexRewritten: true,
+      walTruncated: true,
+    };
+    return Effect.gen(function* () {
+      const server = yield* McpServer.McpServer;
+      const registration = server.tools.find(({ tool }) => tool.name === "t3_thread_redact");
+      expect(registration).toBeDefined();
+      const isEnabled = Context.getOrUndefined(registration!.annotations, McpSchema.EnabledWhen);
+      const enabledFor = (invocation: McpInvocationContext.McpInvocationScope) =>
+        Effect.sync(() => isEnabled?.(client.initializePayload)).pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, invocation),
+        );
+      const call = (invocation: McpInvocationContext.McpInvocationScope) =>
+        server
+          .callTool({ name: "t3_thread_redact", arguments: { threadId, span: "synthetic-span" } })
+          .pipe(
+            Effect.provideService(McpInvocationContext.McpInvocationContext, invocation),
+            Effect.provideService(McpSchema.McpServerClient, client),
+          );
+
+      expect(yield* enabledFor(scope)).toBe(false);
+      expect(yield* enabledFor(clientScope("full-access"))).toBe(true);
+      expect(yield* Effect.flip(call(scope))).toMatchObject({ _tag: "InvalidParams" });
+      const linked = {
+        ...clientScope("full-access"),
+        client: {
+          sessionId: "linked-session",
+          label: "Linked",
+          access: "full-access",
+          linked: true,
+        },
+      } satisfies McpInvocationContext.McpInvocationScope;
+      for (const invocation of [clientScope("read-only"), clientScope("auto"), linked]) {
+        expect((yield* call(invocation)).isError).toBe(true);
+        expect(calls).toEqual([]);
+      }
+
+      const result = yield* call(clientScope("full-access"));
+      expect(result.isError).not.toBe(true);
+      expect(result.structuredContent).toEqual(redaction);
+      expect(calls).toEqual([
+        {
+          threadId,
+          span: "synthetic-span",
+          replacement: ThreadRedaction.DEFAULT_REDACTION_REPLACEMENT,
+        },
+      ]);
+    }).pipe(
+      Effect.provide(
+        layerThreadToolkitDependencies.pipe(
+          Layer.provide(
+            Layer.mock(ThreadRedaction.ThreadRedaction)({
+              redact: (input) =>
+                Effect.sync(() => {
+                  calls.push(input);
+                  return redaction;
+                }),
+            }),
+          ),
+          Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+          Layer.provide(NodeCrypto.layer),
+          Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
+        ),
+      ),
+    );
+  },
+);
 
 it.effect("a client caller targets any thread within its ceiling and cannot act as a thread", () =>
   Effect.gen(function* () {

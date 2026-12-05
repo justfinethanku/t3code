@@ -53,3 +53,20 @@ t3 thread list
 
 - Pass `--worktree <base-branch>`, `--title` / `--generate-title`, `--provider <id> --model <slug>`, `--option id=value` (e.g. `reasoningEffort=high` for Codex, `effort=high` for Claude), or `-` to read the prompt from stdin.
 - `--wait` prints the reply and exits `1` on failure/stop or `2` when waiting for user input. Add `--json` for structured output including the thread ID.
+
+If a thread recorded something it shouldn't have, such as a password, replace
+it in place instead of deleting the thread. Pipe the text on stdin, so it never
+appears in your shell history:
+
+```sh
+printf %s "$LEAKED" | t3 thread redact "$id"
+```
+
+Every stored copy in that thread becomes `[redacted]` (or `--replacement`).
+The thread keeps its id, timestamps, and everything else. The thread must be
+idle. The command then checks the database file itself and exits 1 if copies
+remain, either in another thread that quoted the text or in space the database
+freed earlier. Redact those threads too. Add `--compact-on-restart` to clear
+the freed space the next time T3 Code stops. An open app window that already
+loaded the thread can keep showing the old text until it reloads. The command
+checks T3 Code’s database and WAL. Provider transcripts and logs can retain copies.
