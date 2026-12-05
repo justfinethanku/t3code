@@ -123,6 +123,7 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
         "upstream",
         "https://x-access-token:upstream-secret@github.com/T3Tools/t3code.git?token=query-secret",
       ]);
+      yield* git(cwd, ["config", "remote.upstream.gh-resolved", "base"]);
 
       const resolver = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
       const identity = yield* resolver.resolve(cwd);
