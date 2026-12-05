@@ -58,6 +58,8 @@ export const APP_SIGN_IN: SourceControlAppSignIn = {
 export const settings = makeProviderSettingsSchema(hostCredentialSettingsFields);
 export type GitHubSettings = typeof settings.Type;
 
+export const gitHubRemotePreference: ReadonlyArray<string> = ["origin", "upstream", "github"];
+
 export const definition = defineSourceControl({
   kind: KIND,
   label: "GitHub",

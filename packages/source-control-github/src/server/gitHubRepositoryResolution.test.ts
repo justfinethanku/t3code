@@ -15,7 +15,7 @@ describe("selectGitHubBaseRepository", () => {
   const select = (input: { remotes: string; resolved?: string }) =>
     selectGitHubBaseRepository({ resolved: "", host: "github.com", ...input });
 
-  it("picks the repository gh reads without a prompt", () => {
+  it("picks the marked repository, else origin", () => {
     assert.deepStrictEqual(select({ remotes: remotes(["fork", "git@github.com:me/web.git"]) }), {
       owner: "me",
       name: "web",
@@ -24,11 +24,15 @@ describe("selectGitHubBaseRepository", () => {
       ["origin", "git@github.com:me/web.git"],
       ["upstream", "https://github.com/Acme/Web.git"],
     );
-    assert.deepStrictEqual(select({ remotes: fork }), { owner: "acme", name: "web" });
+    assert.deepStrictEqual(select({ remotes: fork }), { owner: "me", name: "web" });
     assert.deepStrictEqual(select({ remotes: fork, resolved: "remote.origin.gh-resolved base" }), {
       owner: "me",
       name: "web",
     });
+    assert.deepStrictEqual(
+      select({ remotes: fork, resolved: "remote.upstream.gh-resolved base" }),
+      { owner: "acme", name: "web" },
+    );
     assert.deepStrictEqual(
       select({ remotes: fork, resolved: "remote.origin.gh-resolved acme/other" }),
       { owner: "acme", name: "other" },
@@ -41,11 +45,35 @@ describe("selectGitHubBaseRepository", () => {
     assert.deepStrictEqual(
       select({
         remotes: remotes(
-          ["origin", "git@github.com:me/web.git"],
           ["Upstream", "git@github.com:acme/web.git"],
+          ["Origin", "git@github.com:me/web.git"],
         ),
       }),
-      { owner: "acme", name: "web" },
+      { owner: "me", name: "web" },
+    );
+  });
+
+  it.each([
+    { resolved: "", owner: "me" },
+    { resolved: "remote.origin.gh-resolved base", owner: "me" },
+    { resolved: "remote.upstream.gh-resolved base", owner: "acme" },
+    {
+      resolved: "remote.origin.gh-resolved base\nremote.upstream.gh-resolved base",
+      owner: "me",
+    },
+  ])("keeps a fork's target next to a remote on another host: $resolved", ({ resolved, owner }) => {
+    assert.deepStrictEqual(
+      resolveGitHubRepository({
+        remotes: remotes(
+          ["upstream", "git@github.com:acme/web.git"],
+          ["origin", "git@github.com:me/web.git"],
+          ["mirror", "git@gitlab.com:me/web.git"],
+        ),
+        resolved,
+        hostHint: undefined,
+        defaultHost: "github.com",
+      }),
+      { host: "github.com", locator: { host: "github.com", owner, name: "web" } },
     );
   });
 });
