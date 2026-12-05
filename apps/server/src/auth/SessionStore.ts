@@ -25,6 +25,7 @@ import * as Option from "effect/Option";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as AuthSessions from "../persistence/AuthSessions.ts";
+import type { PersistenceSqlError } from "../persistence/Errors.ts";
 import type {
   ServerAuthInternalError,
   ServerAuthInvalidCredentialError,
@@ -464,6 +465,9 @@ export class SessionStore extends Context.Service<
       ReadonlyArray<AuthClientSession>,
       SessionCredentialInternalError
     >;
+    readonly pruneExpiredBearerSessions: (
+      cutoff: DateTime.Utc,
+    ) => Effect.Effect<void, PersistenceSqlError>;
     readonly streamChanges: Stream.Stream<SessionCredentialChange>;
     /** Completes when a live socket's session is revoked or expires without a renewal for its DPoP key. */
     readonly awaitInvalidation: (
@@ -1181,6 +1185,13 @@ const make = Effect.gen(function* () {
     Effect.mapError((cause) => new ActiveSessionsListError({ cause })),
   );
 
+  const pruneExpiredBearerSessions = Effect.fn("SessionStore.pruneExpiredBearerSessions")(
+    function* (cutoff: DateTime.Utc) {
+      const connectedSessions = yield* Ref.get(connectedSessionsRef);
+      yield* authSessions.pruneExpiredBearerSessions(cutoff, Array.from(connectedSessions.keys()));
+    },
+  );
+
   const revoke: SessionStore["Service"]["revoke"] = Effect.fn("SessionStore.revoke")(
     function* (sessionId) {
       const revokedAt = yield* DateTime.now;
@@ -1348,6 +1359,7 @@ const make = Effect.gen(function* () {
     issueWebSocketToken,
     verifyWebSocketToken,
     listActive,
+    pruneExpiredBearerSessions,
     awaitInvalidation,
     get streamChanges() {
       return Stream.fromPubSub(changesPubSub);
