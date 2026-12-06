@@ -22,7 +22,6 @@ export function parseFetchRemotes(
 }
 
 // Unlike gh, origin leads: an unmarked fork must not send pull requests to its parent.
-// RepositoryIdentityResolver also puts origin before upstream.
 const REMOTE_PREFERENCE = ["origin", "upstream", "github"];
 
 function remoteRank(remoteName: string): number {
@@ -30,7 +29,6 @@ function remoteRank(remoteName: string): number {
   return rank === -1 ? REMOTE_PREFERENCE.length : rank;
 }
 
-/** Marked default, else origin/upstream/github or the sole remote. Null if ambiguous. */
 export function selectGitHubBaseRepository(input: {
   readonly remotes: string;
   readonly resolved: string;
@@ -60,7 +58,6 @@ export function selectGitHubBaseRepository(input: {
     return owner && name && rest.length === 0 ? { owner, name } : null;
   }
   if (hasOtherRemote) return null;
-  // Names rank case-insensitively; a top-ranked tie has no defined winner.
   const ranked = [...repositories.entries()].toSorted(
     ([left], [right]) => remoteRank(left) - remoteRank(right),
   );
@@ -92,7 +89,6 @@ export function resolveGitHubRepository(input: {
     host,
   });
   if (selected !== null) return { host, locator: { host, ...selected } };
-  // Among the host's remotes: the preferred names, then the first one.
   const candidates = fetchRemotes
     .filter(
       (remote) =>

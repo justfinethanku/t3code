@@ -11872,7 +11872,6 @@ describe("AcpAdapterV2", () => {
             promptId,
           );
 
-        // Sanitized VSW-247 monitor frames and HK-183 prompt identities.
         yield* update({
           sessionUpdate: "tool_call",
           toolCallId,

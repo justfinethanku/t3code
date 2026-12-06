@@ -478,7 +478,6 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
       expect(yield* remoteNames).toEqual(["upstream", "upstream"]);
       expect(runs).toBe(runsWhenCached);
 
-      // A linked worktree reads its remotes from the main checkout's config.
       yield* git(cwd, ["config", "--unset", "remote.upstream.gh-resolved"]);
       expect(yield* remoteNames).toEqual(["origin", "origin"]);
     }).pipe(Effect.provide(ProcessRunner.layer)),
@@ -500,7 +499,6 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
       const resolver = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
       const identity = yield* resolver.resolve(cwd);
 
-      // Pull request listing reads the repository the identity names.
       expect(identity?.locator.remoteName).toBe("origin");
       expect(identity?.canonicalKey).toBe("github.com/julius/t3code-fork");
       expect(identity?.displayName).toBe("julius/t3code-fork");

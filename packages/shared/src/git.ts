@@ -406,12 +406,7 @@ export function applyGitStatusStreamEvent(
   }
 }
 
-/**
- * Append after inherited entries without changing argv or the user's config.
- * Windows env keys ignore case: read the last spelling of the count so command overrides win,
- * then update every spelling because Node may keep any one.
- * Leave invalid counts untouched so Git reports them.
- */
+/** Windows env keys ignore case: read the count's last spelling, then update every spelling Node may keep. */
 export const gitConfigEnv = (
   env: Readonly<Record<string, string | undefined>>,
   key: string,

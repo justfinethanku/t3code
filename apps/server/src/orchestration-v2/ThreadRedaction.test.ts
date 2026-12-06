@@ -57,7 +57,6 @@ const seedThread = Effect.fn("seedThread")(function* (
     VALUES (${`legacy:${threadId}`}, 'thread', ${threadId}, 1, 'thread.message-sent', ${AT}, 'provider',
       ${JSON.stringify({ text })}, '{}')
   `;
-  // A streamed item is rewritten as it grows; each rewrite frees its previous version's bytes.
   for (const length of [10, 20, text.length]) {
     yield* sql`
       INSERT INTO orchestration_v2_projection_turn_items
@@ -87,7 +86,6 @@ const searchHits = Effect.fn("searchHits")(function* (phrase: string) {
   return row?.count ?? 0;
 });
 
-// Contentless FTS5 hides a deleted row from MATCH while its segments still hold its trigrams.
 const indexedTrigrams = Effect.fn("indexedTrigrams")(function* (text: string) {
   const sql = yield* SqlClient.SqlClient;
   let found = 0;
@@ -128,7 +126,6 @@ it.layer(NodeServices.layer)("ThreadRedaction", (it) => {
           "orchestration_v2_projection_messages",
           "orchestration_v2_projection_turn_items",
         ]);
-        // The event holds a plain copy and one inside a JSON string; the item holds two.
         assert.equal(result.copies, 6);
         assert.isTrue(result.searchIndexRewritten);
         assert.isTrue(result.walTruncated);
@@ -152,7 +149,6 @@ it.layer(NodeServices.layer)("ThreadRedaction", (it) => {
           nested: JSON.stringify({ text }),
         });
 
-        // Only the other thread's own copy, which shares the span as a prefix, remains.
         assert.equal(yield* searchHits(SECRET), 1);
         assert.equal(yield* searchHits("sign in"), 2);
         assert.equal(
@@ -227,7 +223,6 @@ it.layer(NodeServices.layer)("ThreadRedaction", (it) => {
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
         const redaction = yield* ThreadRedaction.ThreadRedaction;
-        // As migration 69 leaves it where SQLite lacks the index's FTS5 options.
         for (const trigger of ["insert", "update", "delete"]) {
           yield* sql.unsafe(`DROP TRIGGER orchestration_v2_message_search_${trigger}`);
         }

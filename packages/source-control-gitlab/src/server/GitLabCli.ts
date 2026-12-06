@@ -609,8 +609,7 @@ export const make = Effect.gen(function* () {
     readCheckout(cwd).pipe(
       Effect.map(({ remotes, mark }) =>
         remotes.has("origin") && mark === null
-          ? // Both glab's MR commands and api's :fullpath use this mark. The legacy key is read by
-            // older glab versions too. Setting it for this process leaves the checkout config alone.
+          ? // glab's MR commands and api :fullpath read this mark; the env leaves the checkout config alone.
             gitConfigEnv(environment, "remote.origin.glab-resolved", "base", platform)
           : undefined,
       ),

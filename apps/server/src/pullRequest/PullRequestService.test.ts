@@ -2339,7 +2339,6 @@ it.effect("lists the resolver's repository while the project shell still names t
     current =
       project({ id: "web", title: "web", workspaceRoot: "/web", repository: "fork/web" })
         .repositoryIdentity ?? null;
-    // Past the 30 seconds a listing is cached for.
     yield* TestClock.adjust("31 seconds");
     yield* service.list({ state: "open" });
 

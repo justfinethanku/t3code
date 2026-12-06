@@ -16,7 +16,6 @@ const THREAD_KEY_COLUMN = /^(?:(?:source|target|child)_)?thread_id$/;
 const ID_COLUMN = /(^|_)id$/;
 const MESSAGES_TABLE = "orchestration_v2_projection_messages";
 const MESSAGE_SEARCH_TABLE = "orchestration_v2_message_search";
-// Legacy events key a thread's stream by aggregate kind and stream id, as their indexes do.
 const LEGACY_EVENTS_TABLE = "orchestration_events";
 
 export class ThreadRedactionError extends Schema.TaggedError<ThreadRedactionError>()(
@@ -49,11 +48,7 @@ export interface ThreadRedactionResult {
 export class ThreadRedaction extends Context.Service<
   ThreadRedaction,
   {
-    /**
-     * Replaces `span` with `replacement` in every record of an idle thread, in
-     * place: ids, timestamps and the rest of each record stay. Old cell bytes
-     * are zeroed, the search index is merged, and the WAL is emptied.
-     */
+    /** Replaces `span` in every record of an idle thread, in place, then zeroes freed bytes, merges the search index and empties the WAL. */
     readonly redact: (input: {
       readonly threadId: ThreadId;
       readonly span: string;
@@ -62,16 +57,12 @@ export class ThreadRedaction extends Context.Service<
   }
 >()("t3/orchestration-v2/ThreadRedaction") {}
 
-/** The span as stored raw, as a JSON string, and as JSON inside a JSON string. */
 export const storedForms = (text: string): ReadonlyArray<string> => {
   const once = JSON.stringify(text).slice(1, -1);
   return [text, once, JSON.stringify(once).slice(1, -1)];
 };
 
-/**
- * Counts the span's stored forms in files, read as bytes so space SQLite freed
- * counts too. Reading never locks the database.
- */
+/** Read as bytes so space SQLite freed counts too; reading never locks the database. */
 export const countFileCopies = Effect.fn("ThreadRedaction.countFileCopies")(function* (
   paths: ReadonlyArray<string>,
   forms: ReadonlyArray<string>,
@@ -219,8 +210,7 @@ const make = Effect.gen(function* () {
       }
       for (const column of target.columns) {
         const c = quote(column);
-        // A copy stored with escapes JSON.stringify does not write is none of the forms. Only a
-        // value with a backslash can hold one; refuse rather than leave it.
+        // A copy stored with escapes JSON.stringify does not write is none of the forms; refuse rather than leave it.
         const [encoded] = yield* sql.unsafe<{ readonly count: number }>(
           `SELECT COUNT(*) AS count FROM ${quote(target.table)} AS record,
              json_tree(CASE WHEN json_valid(record.${c}) THEN record.${c} ELSE 'null' END) AS node
@@ -285,7 +275,6 @@ const make = Effect.gen(function* () {
       .withTransaction(
         Effect.gen(function* () {
           const [setting] = yield* sql<{ readonly secure_delete: number }>`PRAGMA secure_delete`;
-          // Zeroes every cell and page the rewrite frees, so their bytes do not keep the span.
           yield* sql`PRAGMA secure_delete = ON`;
           return yield* redactInTransaction(input.threadId, forms, input.span).pipe(
             Effect.ensuring(

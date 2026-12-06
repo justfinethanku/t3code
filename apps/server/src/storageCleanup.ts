@@ -1493,7 +1493,6 @@ const make = Effect.gen(function* () {
         // A worktree is unchanged before its first commit, so only finished threads qualify.
         const unchangedApplies =
           settings.worktreeUnchanged && (settledThread !== undefined || thread.archivedAt !== null);
-        // Merge cleanup can still remove a checkout with a stale open snapshot.
         const needsCheckout =
           !scratch && settled && group.some((member) => settledCheckoutStillNeeded(member));
         let eligible = deleted || old || (settled && !needsCheckout);

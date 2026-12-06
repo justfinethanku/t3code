@@ -1,7 +1,6 @@
 name: Fork check
 
-# Fork-only. Upstream CI asks for Blacksmith runners this fork does not have,
-# and those workflow files stay as upstream wrote them (docs/operations/90_fork-ci.md).
+# Fork-only: upstream CI asks for Blacksmith runners this fork lacks (docs/operations/90_fork-ci.md).
 on:
   pull_request:
   push:
@@ -39,3 +38,6 @@ jobs:
 
       - name: Typecheck
         run: vp run typecheck
+
+      - name: Comment ratchet
+        run: node scripts/fork-comment-ratchet.ts
