@@ -94,7 +94,10 @@ if (import.meta.main) {
   if (tighten && problems.length === 0) {
     for (const [file, actual] of Object.entries(counted))
       ratchet.files[file] = formatBudget(actual);
-    NodeFS.writeFileSync(ratchetPath, `${JSON.stringify(ratchet, null, 2)}\n`);
+    NodeFS.writeFileSync(
+      ratchetPath,
+      `${JSON.stringify(ratchet, null, 2).replace(/\[\s+(\d+),\s+(\d+)\s+\]/gu, "[$1, $2]")}\n`,
+    );
   }
   if (problems.length > 0) {
     console.error(

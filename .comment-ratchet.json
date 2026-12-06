@@ -34,7 +34,7 @@
     "packages/source-control-github/src/server/GitHubSourceControlProvider.test.ts": 2,
     "packages/source-control-github/src/server/GitHubSourceControlProvider.ts": [25, 28],
     "packages/source-control-github/src/server/gitHubRepositoryResolution.test.ts": 0,
-    "packages/source-control-github/src/server/gitHubRepositoryResolution.ts": [8, 9],
+    "packages/source-control-github/src/server/gitHubRepositoryResolution.ts": [7, 8],
     "packages/source-control-gitlab/src/server/GitLabCli.test.ts": 3,
     "packages/source-control-gitlab/src/server/GitLabCli.ts": [12, 18],
     "packages/source-control-gitlab/src/server/GitLabSourceControlProvider.git.test.ts": [3, 4],

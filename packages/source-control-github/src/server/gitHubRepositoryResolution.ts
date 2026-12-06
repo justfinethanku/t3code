@@ -29,7 +29,6 @@ function remoteRank(remoteName: string): number {
   return rank === -1 ? REMOTE_PREFERENCE.length : rank;
 }
 
-/** Marked default, else origin/upstream/github or the sole remote. Null if ambiguous. */
 export function selectGitHubBaseRepository(input: {
   readonly remotes: string;
   readonly resolved: string;
