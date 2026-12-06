@@ -1030,9 +1030,7 @@ export const make = Effect.gen(function* () {
         return GitHubChangeRequestTemplate.detect(cwd, treeish, git.execute);
       },
     ),
-    // `createChangeRequest` targets what `resolveRepository` picks: GH_REPO when it parses, else
-    // the checkout's remote `gh repo set-default` marked (`gh-resolved`), else origin. An HTTPS
-    // remote keeps a non-default port in the context's host, and the mark is then ignored.
+    // An HTTPS remote keeps a non-default port in the context's host, and the `gh-resolved` mark is then ignored.
     createsChangeRequestsIn: Effect.fn("GitHubSourceControlProvider.createsChangeRequestsIn")(
       function* ({ cwd, context, repository }) {
         const host = URL.canParse(context.provider.baseUrl)

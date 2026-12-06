@@ -21,8 +21,7 @@ import { explicitBareRepositoryEnv, unsetInheritedRepositoryEnv } from "../vcs/V
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
 const DEFAULT_REPOSITORY_IDENTITY_CACHE_CAPACITY = 512;
-// Minute-by-minute sweeps need cached hits. A rewritten repository config misses at once; changes
-// elsewhere (global or included config, ssh config) wait for the TTL or a forced refresh.
+// Changes outside the repository config (global or included config, ssh config) wait for the TTL or a forced refresh.
 const DEFAULT_POSITIVE_CACHE_TTL = Duration.minutes(15);
 const DEFAULT_NEGATIVE_CACHE_TTL = Duration.minutes(1);
 
@@ -113,8 +112,7 @@ const markedGitHubRemote = (remotes: ReadonlyMap<string, string>, resolved: stri
 
 const findMarkedRepository = Effect.fn("RepositoryIdentityResolver.findMarkedRepository")(
   function* (remotes: ReadonlyMap<string, string>, markedUrl: string, repository: string) {
-    // Compare the hosts SSH aliases point at, with HTTP ports kept: one hostname can serve
-    // separate forges on two ports.
+    // Keep HTTP ports: one hostname can serve separate forges on two ports.
     const hostOf = (url: string) =>
       sshResolvedRemoteUrl(url).pipe(Effect.map((target) => parseGitRemoteHost(target)?.host));
     const host = yield* hostOf(markedUrl);
@@ -284,7 +282,6 @@ function buildRepositoryIdentity(input: {
 interface RepositoryLocation {
   readonly rootPath: string;
   readonly isBare: boolean;
-  // Holds the remotes. A linked worktree shares its main checkout's file.
   readonly configPath: string;
 }
 
@@ -339,7 +336,6 @@ const resolveRepositoryLocation = Effect.fn("RepositoryIdentityResolver.resolveL
         })
         .pipe(Effect.option);
       if (commonDirResult._tag === "None" || commonDirResult.value.code !== 0) return null;
-      // Relative to the folder git ran in.
       const commonDir = commonDirResult.value.stdout.replace(/\n$/, "");
       return {
         rootPath,
@@ -492,8 +488,7 @@ export const make = Effect.fn("RepositoryIdentityResolver.make")(function* (
     { capacity: cacheCapacity, timeToLive },
   );
 
-  // Git and the forge CLIs replace the config file when they set remotes or defaults.
-  // One stat per resolve is far cheaper than asking git.
+  // One stat per resolve is far cheaper than asking git; git and the forge CLIs replace the config file on writes.
   const readConfigStamp = (configPath: string) =>
     fileSystem.stat(configPath).pipe(
       Effect.map(

@@ -90,8 +90,7 @@ const resolveProjectForPullRequestDiscovery = Effect.fn(
   repositoryIdentities: RepositoryIdentityResolver.RepositoryIdentityResolver["Service"],
   options?: { readonly refresh?: boolean },
 ) {
-  // The resolver sees repository config writes itself; a forced refresh also catches global,
-  // included and ssh config changes within its 15-minute cache.
+  // A forced refresh also catches global, included and ssh config changes the resolver's 15-minute cache misses.
   const repositoryIdentity = yield* repositoryIdentities.resolve(project.workspaceRoot, {
     refresh: options?.refresh ?? false,
   });

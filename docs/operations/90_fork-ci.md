@@ -18,6 +18,8 @@ The setup action caches the pnpm store. Cache past the included 10 GB per reposi
 
 `vp check` is format and lint. `vp run typecheck` is the typecheck. The checkout skips `.repos/`, the same way upstream CI does.
 
+`node scripts/fork-comment-ratchet.ts` caps non-directive comments in the fork's own files, listed in `.comment-ratchet.json` (a number, or `[comments, lines]`). Files that are not listed are not checked, so upstream's comments never fail it. Add a new fork file there with `0`. After an upstream merge changes a listed file's count, edit its entry; after deleting comments, run the script with `--tighten`.
+
 ## Switched off
 
 | File in `.github/workflows/`      | Would queue on               |

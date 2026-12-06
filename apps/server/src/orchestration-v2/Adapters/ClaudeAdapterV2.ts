@@ -13424,8 +13424,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           ) {
             return existing;
           }
-          // Repositories under the cwd come and go on disk. Background work outlives such a change
-          // unless the process would keep a folder the thread lost; its list waits for the next one.
+          // Background work outlives a repository change unless the process would keep a folder the thread lost.
           const keepsOpenedFolders =
             existing !== null &&
             existing.nativeThreadId === nativeThreadId &&
